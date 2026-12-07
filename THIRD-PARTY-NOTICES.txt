@@ -1,0 +1,25 @@
+CopyFixPaste includes the following third-party software. The portable
+package contains all of it in CopyFixPaste.exe; the full license texts are in
+its "licenses" folder.
+
+Anthropic C# SDK (NuGet package "Anthropic")
+  Copyright 2023 Anthropic, PBC.
+  Apache License 2.0 - licenses\Apache-2.0.txt
+  https://github.com/anthropics/anthropic-sdk-csharp
+
+NHotkey and NHotkey.Wpf
+  Author: Thomas Levesque
+  Apache License 2.0 - licenses\Apache-2.0.txt
+  https://github.com/thomaslevesque/NHotkey
+
+Microsoft.Extensions.AI.Abstractions
+  © Microsoft Corporation. All rights reserved.
+  MIT License - licenses\dotnet-LICENSE.txt
+  https://github.com/dotnet/extensions
+
+.NET runtime and Windows Desktop runtime (WPF, Windows Forms)
+  Copyright (c) .NET Foundation and Contributors
+  MIT License - licenses\dotnet-LICENSE.txt
+  Notices for the software the runtime itself includes:
+  licenses\dotnet-THIRD-PARTY-NOTICES.txt
+  https://github.com/dotnet/runtime

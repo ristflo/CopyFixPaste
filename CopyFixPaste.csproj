@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- Major.minor: raise the minor number for new features, the major one for changes that break
+         settings or habits. Shown in the tray icon's tooltip, in Settings and in the exe's properties. -->
+    <Version>1.1</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>CopyFixPaste</Product>
+    <Description>Rewrites selected text with an LLM from a global shortcut.</Description>
+    <Authors>ristflo</Authors>
+    <Company>ristflo</Company>
+    <Copyright>Copyright © 2026 ristflo</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/ristflo/CopyFixPaste</RepositoryUrl>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- Per-monitor DPI awareness and asInvoker (normal privileges) -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WFO0003 targets WinForms apps; this WPF app declares DPI awareness in its manifest. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- A tray app that is idle almost all the time: no background GC thread, and give memory back
+         to Windows more eagerly after a rewrite. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="13.16.0" />
+    <PackageReference Include="NHotkey.Wpf" Version="4.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="app.ico" />
+    <!-- The tray icon for a light and for a dark taskbar. tools\make-icons.ps1 makes both from Assets\copy-check.svg. -->
+    <Resource Include="Assets/tray.ico" />
+    <Resource Include="Assets/tray-dark.ico" />
+  </ItemGroup>
+
+  <!-- The test project lives below this folder; keep its sources out of the app. -->
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+    <Page Remove="tests/**" />
+    <None Remove="tests/**" />
+    <EmbeddedResource Remove="tests/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CopyFixPaste.Tests" />
+  </ItemGroup>
+
+  <!-- WPF is the UI; WinForms is only used for the tray icon and TaskDialog, by explicit alias. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="System.Net.Http" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+</Project>

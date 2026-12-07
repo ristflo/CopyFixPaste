@@ -1,0 +1,107 @@
+using System.Runtime.InteropServices;
+using static CopyFixPaste.Services.NativeMethods;
+
+namespace CopyFixPaste.Services;
+
+/// <summary>
+/// Low-level keyboard and mouse hooks on a dedicated thread with its own message loop, so a busy UI
+/// thread can never delay the user's input.
+/// </summary>
+internal sealed class InputWatcher : IDisposable
+{
+    private readonly Action _onUserInput;
+    private readonly LowLevelHookProc _keyboardProc;
+    private readonly LowLevelHookProc _mouseProc;
+    private const int Starting = 0, Running = 1, Disposed = 2;
+    private const uint WM_APP_UNHOOK = 0x8000; // WM_APP
+
+    private readonly Thread _thread;
+    private uint _threadId;
+    private int _state = Starting;
+    private bool _signalled;            // hook thread only
+    private IntPtr _keyboard, _mouse;   // hook thread only
+
+    // Offsets of the flags field; reading it directly avoids marshalling the whole struct for every event.
+    private static readonly int KeyboardFlagsOffset = (int)Marshal.OffsetOf<KBDLLHOOKSTRUCT>(nameof(KBDLLHOOKSTRUCT.flags));
+    private static readonly int MouseFlagsOffset = (int)Marshal.OffsetOf<MSLLHOOKSTRUCT>(nameof(MSLLHOOKSTRUCT.flags));
+
+    public InputWatcher(Action onUserInput)
+    {
+        _onUserInput = onUserInput;
+        _keyboardProc = KeyboardHook; // keep the delegates alive while the hooks exist
+        _mouseProc = MouseHook;
+        _thread = new Thread(Run) { IsBackground = true, Name = "CopyFixPaste input watch" };
+        _thread.Start();
+    }
+
+    private void Run()
+    {
+        var module = GetModuleHandle(null);
+        _keyboard = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardProc, module, 0);
+        _mouse = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, module, 0);
+        if (_keyboard == IntPtr.Zero || _mouse == IntPtr.Zero)
+            Diagnostics.Log("paste", $"Input hook failed ({Marshal.GetLastWin32Error()}); pasting without input check.");
+
+        try
+        {
+            // The hook calls gave this thread a message queue. Once Running, the loop below ends only on the
+            // WM_QUIT that Dispose posts, so Dispose never posts to a thread that is gone (and whose id
+            // Windows might have reused). If Dispose came first, it posted nothing and we just leave.
+            _threadId = GetCurrentThreadId();
+            if (Interlocked.CompareExchange(ref _state, Running, Starting) != Starting) return;
+
+            while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (msg.message == WM_APP_UNHOOK) Unhook();
+            }
+        }
+        finally
+        {
+            Unhook();
+        }
+    }
+
+    private void Unhook()
+    {
+        if (_keyboard != IntPtr.Zero) UnhookWindowsHookEx(_keyboard);
+        if (_mouse != IntPtr.Zero) UnhookWindowsHookEx(_mouse);
+        _keyboard = _mouse = IntPtr.Zero;
+    }
+
+    private IntPtr KeyboardHook(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (code >= 0 && !_signalled && wParam is (WM_KEYDOWN or WM_SYSKEYDOWN) &&
+            ((uint)Marshal.ReadInt32(lParam, KeyboardFlagsOffset) & LLKHF_INJECTED) == 0)
+        {
+            Signal();
+        }
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+    }
+
+    private IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (code >= 0 && !_signalled &&
+            wParam is (WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN) &&
+            ((uint)Marshal.ReadInt32(lParam, MouseFlagsOffset) & LLMHF_INJECTED) == 0)
+        {
+            Signal();
+        }
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+    }
+
+    private void Signal()
+    {
+        _signalled = true;
+        try { _onUserInput(); }
+        catch (Exception ex) { Diagnostics.Error("paste", ex); }
+
+        // One click or key press is all that matters; stop intercepting input right away.
+        PostThreadMessage(GetCurrentThreadId(), WM_APP_UNHOOK, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _state, Disposed) == Running)
+            PostThreadMessage(_threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+    }
+}

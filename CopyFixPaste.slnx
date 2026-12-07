@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="CopyFixPaste.csproj" />
+  <Project Path="tests/CopyFixPaste.Tests/CopyFixPaste.Tests.csproj" />
+</Solution>
