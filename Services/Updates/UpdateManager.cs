@@ -1,0 +1,375 @@
+using System.Globalization;
+using System.Text.Json;
+using CopyFixPaste.Configuration;
+
+namespace CopyFixPaste.Services.Updates;
+
+internal enum UpdateStatus
+{
+    /// <summary>Not checked in this session.</summary>
+    NotChecked,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    /// <summary>Downloaded and verified; waits until no rewrite runs (and, when automatic, until Settings is closed).</summary>
+    Waiting,
+    Installing,
+    Failed,
+}
+
+/// <param name="Release">The newer release, while one is known.</param>
+/// <param name="Message">What to show in Settings: an error, or why nothing is offered.</param>
+/// <param name="WaitsForSettings">Waiting: an automatic install that goes on when Settings closes.</param>
+internal sealed record UpdateState(UpdateStatus Status, ReleaseInfo? Release = null, string? Message = null, bool WaitsForSettings = false);
+
+/// <summary>What the update needs from the app.</summary>
+internal interface IUpdateHost
+{
+    /// <summary>A rewrite is running; the swap waits for it.</summary>
+    bool IsBusy { get; }
+
+    bool SettingsOpen { get; }
+
+    /// <summary>Says once per version that a new one is available (a tray balloon).</summary>
+    void Announce(ReleaseInfo release);
+
+    /// <summary>Starts the new exe. Throws when it can't be started.</summary>
+    void StartProcess(string exePath, IReadOnlyList<string> arguments);
+
+    /// <summary>Exits the app, so the new exe can take over.</summary>
+    void ExitApp();
+}
+
+/// <summary>
+/// Checks for updates and installs them, as the user chose on the App tab: a check 2 minutes after start and then
+/// at most once a day, a balloon for a new version that wasn't skipped, and with "Install automatically" the
+/// download, check and swap as soon as no rewrite runs and Settings is closed. A check that fails is logged and
+/// otherwise silent, unless the user asked for it. Runs on the UI thread; the network and the disk work are awaited.
+/// </summary>
+internal sealed class UpdateManager : IDisposable
+{
+    /// <summary>The first automatic check after start; nothing competes with start-up for the network then.</summary>
+    public static readonly TimeSpan FirstCheckDelay = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
+    /// <summary>After a check that failed (offline, GitHub down), the next one waits this long rather than a day.</summary>
+    public static readonly TimeSpan RetryInterval = TimeSpan.FromHours(1);
+    /// <summary>The shortest wait the timer is set to, so nothing can make it fire over and over.</summary>
+    public static readonly TimeSpan MinimumTimerDelay = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultBusyRetry = TimeSpan.FromSeconds(2);
+
+    private readonly UpdateService _service;
+    private readonly ConfigStore _store;
+    private readonly IUpdateHost _host;
+    private readonly string _exePath;
+    private readonly string _currentVersion;
+    private readonly TimeProvider _time;
+    private readonly string? _cannotInstall;
+    private readonly bool _installFolder;
+    private readonly TimeSpan _busyRetry;
+    private readonly DateTimeOffset _startedAt;
+    private readonly HashSet<Version> _announced = [];
+    private ITimer? _timer;
+    /// <summary>The last check that was started, successful or not, so a failing check doesn't repeat at once.</summary>
+    private DateTimeOffset? _lastAttempt;
+    private (PreparedUpdate Update, bool Automatic)? _pending;
+
+    /// <param name="cannotInstall">Why this copy can't replace itself (a development build, a folder it can't write), or null.</param>
+    /// <param name="installFolder">The exe runs from the folder CopyFixPaste installed; elsewhere only its own documents are replaced.</param>
+    public UpdateManager(UpdateService service, ConfigStore store, IUpdateHost host, string exePath, string currentVersion,
+        TimeProvider? time = null, string? cannotInstall = null, bool installFolder = false, TimeSpan? busyRetry = null)
+    {
+        _service = service;
+        _store = store;
+        _host = host;
+        _exePath = exePath;
+        _currentVersion = currentVersion;
+        _time = time ?? TimeProvider.System;
+        _cannotInstall = cannotInstall;
+        _installFolder = installFolder;
+        _busyRetry = busyRetry ?? DefaultBusyRetry;
+        _startedAt = _time.GetUtcNow();
+    }
+
+    public UpdateState State { get; private set; } = new(UpdateStatus.NotChecked);
+
+    /// <summary>Raised on the UI thread whenever <see cref="State"/> changes.</summary>
+    public event Action? StateChanged;
+
+    public DateTimeOffset? LastCheck => _store.Current.Updates.LastCheck;
+
+    /// <summary>Null when updates can be installed here; otherwise the reason, for the App tab.</summary>
+    public string? CannotInstall => _cannotInstall;
+
+    private bool IsWorking => State.Status is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Waiting or UpdateStatus.Installing;
+
+    private void Set(UpdateState state)
+    {
+        State = state;
+        StateChanged?.Invoke();
+    }
+
+    // ---------------- Schedule ----------------
+
+    /// <summary>
+    /// When the next automatic check is due: 2 minutes after start, 24 hours after the last successful check, and an
+    /// hour after the last attempt, so a check that fails (offline) is not repeated at once.
+    /// </summary>
+    public static DateTimeOffset NextCheck(DateTimeOffset startedAt, DateTimeOffset? lastCheck, DateTimeOffset now,
+        DateTimeOffset? lastAttempt = null)
+    {
+        var due = startedAt + FirstCheckDelay;
+        // A last check in the future (the clock was changed) counts as now, so the checks don't stop for long.
+        if (lastCheck is { } last) due = Max(due, Min(last, now) + CheckInterval);
+        if (lastAttempt is { } attempt) due = Max(due, attempt + RetryInterval);
+        return due;
+
+        static DateTimeOffset Max(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
+        static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
+    }
+
+    /// <summary>
+    /// Sets the one timer for the next automatic check, or none when automatic checks are off. Call it at start-up
+    /// and after Settings was saved. The timer fires on the thread pool; the check runs on the captured UI context.
+    /// It never fires sooner than <see cref="MinimumTimerDelay"/>.
+    /// </summary>
+    public void Schedule()
+    {
+        _timer?.Dispose();
+        _timer = null;
+        if (!_store.Current.Updates.CheckAutomatically) return;
+
+        var delay = DelayUntilNextCheck();
+        var context = SynchronizationContext.Current;
+        _timer = _time.CreateTimer(_ =>
+        {
+            void Run() => _ = RunScheduledAsync();
+            if (context is null) Run();
+            else context.Post(_ => Run(), null);
+        }, null, delay, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>How long the timer waits from now: until <see cref="NextCheck"/>, but at least <see cref="MinimumTimerDelay"/>.</summary>
+    internal TimeSpan DelayUntilNextCheck()
+    {
+        var now = _time.GetUtcNow();
+        var delay = NextCheck(_startedAt, LastCheck, now, _lastAttempt) - now;
+        return delay < MinimumTimerDelay ? MinimumTimerDelay : delay;
+    }
+
+    private async Task RunScheduledAsync()
+    {
+        try
+        {
+            if (_store.Current.Updates.CheckAutomatically) await CheckAsync(manual: false);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("update", ex);
+        }
+        Schedule();
+    }
+
+    // ---------------- Check ----------------
+
+    /// <summary>
+    /// Asks GitHub for the latest release. An automatic check is silent when it fails and doesn't offer a skipped
+    /// version; a manual one reports both.
+    /// </summary>
+    public async Task CheckAsync(bool manual, CancellationToken ct = default)
+    {
+        // Counted even when skipped below, so a due check during a download or a wait is not due again at once.
+        _lastAttempt = _time.GetUtcNow();
+        if (IsWorking) return;
+        var before = State;
+        Set(new UpdateState(UpdateStatus.Checking));
+
+        ReleaseInfo? release;
+        try
+        {
+            release = await _service.GetLatestAsync(ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException)
+        {
+            Diagnostics.Log("update", $"check failed: {ex.GetType().Name}");
+            Set(manual ? new UpdateState(UpdateStatus.Failed, Message: "The check for updates failed. Check your connection, or try again later.")
+                : before);
+            return;
+        }
+
+        RecordCheck();
+        if (release is null || !AppVersions.IsNewer(release.Version, _currentVersion))
+        {
+            Diagnostics.Log("update", "up to date");
+            Set(new UpdateState(UpdateStatus.UpToDate));
+            return;
+        }
+
+        Diagnostics.Log("update", $"version {release.DisplayVersion} is available");
+        if (!manual && _store.Current.Updates.SkippedVersion == release.DisplayVersion)
+        {
+            Set(new UpdateState(UpdateStatus.UpToDate, Message: $"Version {release.DisplayVersion} is skipped."));
+            return;
+        }
+
+        Set(new UpdateState(UpdateStatus.Available, release));
+        if (manual) return;
+        if (_announced.Add(release.Version)) _host.Announce(release);
+        if (_store.Current.Updates.InstallAutomatically && _cannotInstall is null) await InstallAsync(automatic: true, ct);
+    }
+
+    /// <summary>
+    /// Stores the time of the check, so the next start waits for the rest of the day. Kept in memory only while the
+    /// settings didn't come from their file (see <see cref="ConfigStore.SaveState"/>).
+    /// </summary>
+    private void RecordCheck()
+    {
+        var now = _time.GetLocalNow();
+        _store.SaveState(c => c.Updates.LastCheck = now);
+    }
+
+    /// <summary>Stops offering the available version; a newer one is offered again.</summary>
+    public void Skip()
+    {
+        if (State.Release is not { } release) return;
+        _store.SaveState(c => c.Updates.SkippedVersion = release.DisplayVersion);
+        Set(new UpdateState(UpdateStatus.UpToDate, Message: $"Version {release.DisplayVersion} is skipped."));
+    }
+
+    // ---------------- Install ----------------
+
+    /// <summary>
+    /// Downloads, verifies and unpacks the available release, then swaps it in as soon as no rewrite runs (an
+    /// automatic install also waits for Settings to close). On any problem nothing is changed and the state says
+    /// to use the release page.
+    /// </summary>
+    public async Task InstallAsync(bool automatic = false, CancellationToken ct = default)
+    {
+        if (State.Release is not { } release || IsWorking) return;
+        if (_cannotInstall is not null)
+        {
+            Set(new UpdateState(UpdateStatus.Failed, release, $"{_cannotInstall} Download the new version from the release page."));
+            return;
+        }
+
+        Set(new UpdateState(UpdateStatus.Downloading, release));
+        try
+        {
+            var prepared = await _service.PrepareAsync(release, _store.DataFolder, ct);
+            Diagnostics.Log("update", $"version {release.DisplayVersion} downloaded and verified");
+            _pending = (prepared, automatic);
+        }
+        catch (Exception ex) when (ex is UpdateException or HttpRequestException or TaskCanceledException or IOException
+                                       or UnauthorizedAccessException)
+        {
+            Diagnostics.Log("update", $"download failed: {ex.GetType().Name}");
+            var reason = ex is UpdateException ? ex.Message : "The download failed.";
+            Set(new UpdateState(UpdateStatus.Failed, release, $"{reason} Nothing was installed; download it from the release page."));
+            return;
+        }
+
+        Set(new UpdateState(UpdateStatus.Waiting, release, WaitsForSettings: automatic && _host.SettingsOpen));
+        await InstallWhenIdleAsync(ct);
+    }
+
+    /// <summary>Call when Settings closes: an automatic install waits for that.</summary>
+    public void OnSettingsClosed()
+    {
+        if (_pending is not null) _ = InstallWhenIdleAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Install now for an automatic install that waits for Settings to close: the user asked for it, so it no longer
+    /// waits (only for a running rewrite). The app restarts; unsaved changes in Settings are lost.
+    /// </summary>
+    public Task InstallWaitingNow()
+    {
+        if (_pending is not { } pending) return Task.CompletedTask;
+        _pending = (pending.Update, Automatic: false);
+        Set(new UpdateState(UpdateStatus.Waiting, pending.Update.Release));
+        return InstallWhenIdleAsync(CancellationToken.None);
+    }
+
+    /// <summary>Waits while a rewrite runs, checking every 2 seconds only while an update is waiting.</summary>
+    private async Task InstallWhenIdleAsync(CancellationToken ct)
+    {
+        while (_pending is { } pending)
+        {
+            bool forSettings = pending.Automatic && _host.SettingsOpen;
+            if (State is { Status: UpdateStatus.Waiting } waiting && waiting.WaitsForSettings != forSettings)
+                Set(waiting with { WaitsForSettings = forSettings });
+            if (forSettings) return; // OnSettingsClosed resumes
+            if (!_host.IsBusy)
+            {
+                SwapAndRestart(pending.Update);
+                return;
+            }
+            await Task.Delay(_busyRetry, _time, ct);
+        }
+    }
+
+    private void SwapAndRestart(PreparedUpdate update)
+    {
+        _pending = null;
+        var release = update.Release;
+        Set(new UpdateState(UpdateStatus.Installing, release));
+        try
+        {
+            UpdateSwap.Apply(_exePath, update.Folder, _installFolder);
+        }
+        catch (Exception ex) when (ex is UpdateException or IOException or UnauthorizedAccessException)
+        {
+            Diagnostics.Error("update", ex);
+            // The rollback failed too: then "nothing was changed" would be wrong, and the message says what to do.
+            Set(new UpdateState(UpdateStatus.Failed, release, ex is UpdateException && !File.Exists(_exePath) ? ex.Message
+                : "The new version could not be put in place. Nothing was changed; download it from the release page."));
+            return;
+        }
+
+        try
+        {
+            _host.StartProcess(_exePath, [Core.CommandLine.AfterUpdateArgument, _currentVersion,
+                Core.CommandLine.WaitPidArgument, Environment.ProcessId.ToString(CultureInfo.InvariantCulture)]);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("update", ex);
+            try { UpdateSwap.Undo(_exePath); }
+            catch (Exception undo) when (undo is IOException or UnauthorizedAccessException) { Diagnostics.Error("update-undo", undo); }
+            Set(new UpdateState(UpdateStatus.Failed, release,
+                "The new version could not be started, so the current one was kept. Download it from the release page."));
+            return;
+        }
+
+        Diagnostics.Log("update", $"swapped in version {release.DisplayVersion}; exiting");
+        _host.ExitApp();
+    }
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        _service.Dispose();
+    }
+}
+
+/// <summary>The status line of the Updates block on the App tab.</summary>
+internal static class UpdateText
+{
+    public static string Describe(UpdateState state, DateTimeOffset? lastCheck, string currentVersion, string? cannotInstall)
+    {
+        var version = state.Release?.DisplayVersion;
+        var checkedAt = lastCheck is { } at ? $" Last checked {at.LocalDateTime.ToString("g", CultureInfo.CurrentCulture)}." : "";
+        return state.Status switch
+        {
+            UpdateStatus.Checking => "Checking for updates…",
+            UpdateStatus.UpToDate => (state.Message ?? $"CopyFixPaste {currentVersion} is the latest version.") + checkedAt,
+            UpdateStatus.Available => $"Version {version} is available." + (cannotInstall is null ? "" : " " + cannotInstall),
+            UpdateStatus.Downloading => $"Downloading and checking version {version}…",
+            UpdateStatus.Waiting when state.WaitsForSettings => $"Version {version} is downloaded and checked. It installs when you close Settings.",
+            UpdateStatus.Waiting => $"Version {version} is downloaded and checked. It installs when no rewrite runs.",
+            UpdateStatus.Installing => $"Installing version {version}…",
+            UpdateStatus.Failed => state.Message ?? "The update failed.",
+            _ => lastCheck is null ? "Not checked yet." : checkedAt.TrimStart(),
+        };
+    }
+}

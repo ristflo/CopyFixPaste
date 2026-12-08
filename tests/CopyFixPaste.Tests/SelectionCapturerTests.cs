@@ -15,8 +15,8 @@ public class SelectionCapturerTests
 
     private readonly FakeTime _time = new();
 
-    private Task<CaptureResult> Capture(FakeEnvironment env, FakeClipboard clipboard, Settings? settings = null) =>
-        new SelectionCapturer(env, clipboard, Fast, _time).CaptureSelectionAsync(null, settings ?? new Settings(), CancellationToken.None);
+    private Task<CaptureResult> Capture(FakeEnvironment env, FakeClipboard clipboard, CaptureSettings? settings = null) =>
+        new SelectionCapturer(env, clipboard, Fast, _time).CaptureSelectionAsync(null, settings ?? new CaptureSettings(), CancellationToken.None);
 
     [Fact]
     public async Task Control_that_ignores_copy_times_out_instead_of_using_old_text()
@@ -101,7 +101,7 @@ public class SelectionCapturerTests
     public async Task User_listed_apps_never_receive_a_copy_keystroke()
     {
         var env = new FakeEnvironment();
-        var settings = new Settings { NoCopyKeystrokeApps = ["Code - Insiders.exe"] };
+        var settings = new CaptureSettings { NoKeystrokeApps = ["Code - Insiders.exe"] };
 
         var result = await Capture(env, new FakeClipboard("OLD"), settings);
 

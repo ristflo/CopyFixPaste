@@ -53,21 +53,58 @@ internal static class ProviderParsers
         }
     }
 
-    /// <summary>An OpenAI-compatible <c>/v1/chat/completions</c> response (stream = false).</summary>
-    public static LlmResult ParseChatCompletion(int status, string body)
+    /// <summary>The detail of a result rejected because the model got only part of the text.</summary>
+    public const string SawPartOfText = "the model saw only part of the text";
+
+    /// <summary>The prompt is compared with the text's length only above this many characters (about 1,000 tokens at three per token).</summary>
+    private const int MinimumCharactersForPromptCheck = 3000;
+
+    /// <summary>
+    /// An OpenAI-compatible <c>/v1/chat/completions</c> response (stream = false). A response that shows the model
+    /// got only part of the text is <see cref="LlmFailure.Incomplete"/>:
+    /// <list type="bullet">
+    /// <item>llama.cpp's "truncated", or Ollama's native "done_reason": "length";</item>
+    /// <item>a prompt that filled 90 % or more of <paramref name="contextTokens"/>, the context of the model that answered.
+    /// After the pre-flight a real prompt takes at most about 45 % (room for the answer is kept), so only a prompt the
+    /// server cut to fit gets there;</item>
+    /// <item>a prompt of fewer tokens than <paramref name="inputCharacters"/> / 6 (half of the three-characters-per-token
+    /// estimate, checked only above 3,000 characters). Real tokenizers give about four characters per token for English,
+    /// so a whole prompt never comes out that small.</item>
+    /// </list>
+    /// The reported prompt counts the tokens a server took from its cache, too ("prompt_tokens_details.cached_tokens",
+    /// or llama.cpp's "timings.cache_n"): Ollama reports only the tokens it evaluated, so a prompt that repeats a
+    /// cached beginning would otherwise look cut.
+    /// </summary>
+    /// <param name="inputCharacters">The length of the system prompt plus the user message as sent.</param>
+    /// <param name="contextTokens">The context of the model that answered, when known.</param>
+    public static LlmResult ParseChatCompletion(int status, string body, int inputCharacters = 0, int? contextTokens = null)
     {
         if (status != 200) return FromStatus(status);
 
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (!doc.RootElement.TryGetProperty("choices", out var choices) ||
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("choices", out var choices) ||
                 choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
             {
                 return LlmResult.Fail(LlmFailure.InvalidResponse);
             }
 
             var choice = choices[0];
+            if (IsTrue(root, "truncated") || IsTrue(choice, "truncated") ||
+                StringOf(root, "done_reason") == "length" || StringOf(choice, "done_reason") == "length")
+            {
+                return LlmResult.Fail(LlmFailure.Incomplete, SawPartOfText);
+            }
+            if (PromptTokens(root) is { } promptTokens and > 0)
+            {
+                if (contextTokens is { } context && promptTokens >= context * 9L / 10)
+                    return LlmResult.Fail(LlmFailure.Incomplete, SawPartOfText);
+                if (inputCharacters > MinimumCharactersForPromptCheck && promptTokens < inputCharacters / 6)
+                    return LlmResult.Fail(LlmFailure.Incomplete, SawPartOfText);
+            }
+
             string? finish = choice.TryGetProperty("finish_reason", out var fr) ? fr.GetString() : null;
             if (finish is null) return LlmResult.Fail(LlmFailure.Incomplete, "no finish reason");
             if (finish == "length") return LlmResult.Fail(LlmFailure.Incomplete, "output limit reached");
@@ -82,11 +119,196 @@ internal static class ProviderParsers
                 return LlmResult.Fail(LlmFailure.Empty);
             }
 
-            return NonEmpty(StripLeadingThoughts(content.GetString()!));
+            return WithUsage(NonEmpty(StripLeadingThoughts(content.GetString()!)), ChatUsage(root));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return LlmResult.Fail(LlmFailure.InvalidResponse);
+        }
+    }
+
+    /// <summary>The prompt's tokens, those taken from the server's cache included; null when the response has no usage.</summary>
+    private static long? PromptTokens(JsonElement root)
+    {
+        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object || Count(usage, "prompt_tokens") is not { } prompt)
+            return null;
+        long? cached = usage.TryGetProperty("prompt_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object
+            ? Count(details, "cached_tokens")
+            : null;
+        cached ??= root.TryGetProperty("timings", out var timings) && timings.ValueKind == JsonValueKind.Object ? Count(timings, "cache_n") : null;
+        return prompt + (cached ?? 0);
+    }
+
+    /// <summary>"usage": {"prompt_tokens", "completion_tokens"} of an OpenAI-compatible response (Ollama, llama.cpp, vLLM).</summary>
+    private static TokenUsage? ChatUsage(JsonElement root) =>
+        root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
+        Count(usage, "prompt_tokens") is { } input && Count(usage, "completion_tokens") is { } output
+            ? new TokenUsage(input, output)
+            : null;
+
+    /// <summary>A non-negative whole number, or null when the property is missing or something else.</summary>
+    private static long? Count(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long n) && n >= 0
+            ? n
+            : null;
+
+    /// <summary>Attaches the reported usage to a successful result; a failure stays as it is.</summary>
+    private static LlmResult WithUsage(LlmResult result, TokenUsage? usage) =>
+        result.IsSuccess && usage is not null ? result with { Usage = usage } : result;
+
+    private static bool IsTrue(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static string? StringOf(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    /// <summary>
+    /// True when an error body says the prompt is larger than the context: llama.cpp ("exceeds the available context
+    /// size") and vLLM ("This model's maximum context length is …", "… longer than the maximum model length") answer so
+    /// with 400.
+    /// </summary>
+    public static bool ExceedsContext(string body) =>
+        (body.Contains("context", StringComparison.OrdinalIgnoreCase) &&
+         (body.Contains("exceed", StringComparison.OrdinalIgnoreCase) || body.Contains("too long", StringComparison.OrdinalIgnoreCase))) ||
+        body.Contains("maximum context length", StringComparison.OrdinalIgnoreCase) ||
+        body.Contains("longer than the maximum model length", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when a 400 says the model refused the thinking setting ("does not support thinking", a reasoning option).</summary>
+    public static bool RefusesThinking(string body) =>
+        body.Contains("think", StringComparison.OrdinalIgnoreCase) || body.Contains("reasoning", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The context size Ollama loaded <paramref name="model"/> with, from <c>GET /api/ps</c> ("context_length" per
+    /// running model, in Ollama versions that report it). Null when it isn't there.
+    /// </summary>
+    public static int? OllamaContextLength(string body, string model)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array) return null;
+            foreach (var entry in models.EnumerateArray())
+            {
+                if (StringOf(entry, "name") != model && StringOf(entry, "model") != model) continue;
+                return entry.TryGetProperty("context_length", out var length) && length.TryGetInt32(out int n) && n > 0 ? n : null;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The model's context length from Ollama's <c>POST /api/show</c>: "model_info" has it under
+    /// "&lt;architecture&gt;.context_length". This is what the model supports, which can be more than Ollama loaded.
+    /// </summary>
+    public static int? OllamaShowContextLength(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("model_info", out var info) || info.ValueKind != JsonValueKind.Object) return null;
+            foreach (var property in info.EnumerateObject())
+            {
+                if (property.Name.EndsWith(".context_length", StringComparison.Ordinal) && property.Value.TryGetInt32(out int n) && n > 0)
+                    return n;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Ollama's default context, used when a model's parameters don't name one (num_ctx).</summary>
+    public const int OllamaDefaultContext = 4096;
+
+    /// <summary>
+    /// The "num_ctx" of Ollama's <c>POST /api/show</c> "parameters" (lines such as <c>num_ctx 8192</c>): the context
+    /// the model is loaded with when its Modelfile sets one. Null when it doesn't.
+    /// </summary>
+    public static int? OllamaShowNumCtx(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (StringOf(doc.RootElement, "parameters") is not { } parameters) return null;
+            foreach (var line in parameters.Split('\n'))
+            {
+                var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 2 && parts[0] == "num_ctx" && int.TryParse(parts[1], out int n) && n > 0) return n;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The context Ollama runs a model with, from <c>POST /api/show</c>, for Ollama versions whose /api/ps doesn't say:
+    /// the model's "num_ctx" or else Ollama's default of 4,096, at most the model's own maximum. The maximum alone
+    /// (often 131,072) is not what Ollama loads, and a longer prompt is cut without an error. Null when the body is not
+    /// /api/show's answer.
+    /// </summary>
+    public static int? OllamaLoadedContext(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !(root.TryGetProperty("model_info", out _) || root.TryGetProperty("parameters", out _)))
+                return null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+        int loaded = OllamaShowNumCtx(body) ?? OllamaDefaultContext;
+        return OllamaShowContextLength(body) is { } maximum ? Math.Min(maximum, loaded) : loaded;
+    }
+
+    /// <summary>The context vLLM serves <paramref name="model"/> with: "max_model_len" of its entry in <c>GET /v1/models</c>.</summary>
+    public static int? OpenAiMaxModelLength(string body, string model)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return null;
+            foreach (var entry in data.EnumerateArray())
+            {
+                if (StringOf(entry, "id") != model) continue;
+                return entry.TryGetProperty("max_model_len", out var length) && length.TryGetInt32(out int n) && n > 0 ? n : null;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The context of one llama.cpp slot, from <c>GET /props</c>: "default_generation_settings.n_ctx".</summary>
+    public static int? LlamaCppContextLength(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("default_generation_settings", out var settings) &&
+                   settings.ValueKind == JsonValueKind.Object &&
+                   settings.TryGetProperty("n_ctx", out var nCtx) && nCtx.TryGetInt32(out int n) && n > 0
+                ? n
+                : null;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return null;
         }
     }
 
@@ -154,13 +376,23 @@ internal static class ProviderParsers
                 }
             }
 
-            return NonEmpty(text.ToString());
+            return WithUsage(NonEmpty(text.ToString()), GeminiUsage(root));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
             return LlmResult.Fail(LlmFailure.InvalidResponse);
         }
     }
+
+    /// <summary>
+    /// "usageMetadata": "promptTokenCount" in, "candidatesTokenCount" plus "thoughtsTokenCount" out, since thinking is
+    /// billed as output. A response without thinking has no "thoughtsTokenCount".
+    /// </summary>
+    private static TokenUsage? GeminiUsage(JsonElement root) =>
+        root.TryGetProperty("usageMetadata", out var usage) && usage.ValueKind == JsonValueKind.Object &&
+        Count(usage, "promptTokenCount") is { } input && Count(usage, "candidatesTokenCount") is { } output
+            ? new TokenUsage(input, output + (Count(usage, "thoughtsTokenCount") ?? 0))
+            : null;
 
     public static LlmResult ParseGoogleError(int status, string body)
     {
@@ -205,15 +437,15 @@ internal static class ProviderParsers
 
     /// <summary>
     /// Interprets a Messages API response: <paramref name="textBlocks"/> are the text blocks in order
-    /// (thinking and other block types already removed).
+    /// (thinking and other block types already removed); <paramref name="usage"/> is the response's token count.
     /// </summary>
-    public static LlmResult ParseAnthropic(string? stopReason, IEnumerable<string> textBlocks)
+    public static LlmResult ParseAnthropic(string? stopReason, IEnumerable<string> textBlocks, TokenUsage? usage = null)
     {
         switch (stopReason)
         {
             case "end_turn":
             case "stop_sequence":
-                return NonEmpty(string.Concat(textBlocks));
+                return WithUsage(NonEmpty(string.Concat(textBlocks)), usage);
             case "max_tokens":
                 return LlmResult.Fail(LlmFailure.Incomplete, "output token limit");
             case "model_context_window_exceeded":
@@ -239,6 +471,65 @@ internal static class ProviderParsers
         if (stdout.EndsWith('\n')) return stdout[..^1];
         return stdout;
     }
+
+    /// <summary>
+    /// Interprets "claude -p --output-format json" (checked against Claude Code 2.1.333): one result object with
+    /// "type": "result", "subtype" ("success" or an error kind), "is_error", "stop_reason", "result" (the answer, with
+    /// no framing newline) and "usage". A success needs all of: not an error, subtype "success", and a stop reason
+    /// that ended the answer ("end_turn" or "stop_sequence"; a CLI that reports none must say "terminal_reason":
+    /// "completed"). "max_tokens" and a full context are <see cref="LlmFailure.Incomplete"/>. Output that isn't the
+    /// JSON result is never taken as the answer. The error text in "result" is matched for a login problem only and
+    /// never shown or logged: it can quote the prompt.
+    /// </summary>
+    public static LlmResult ParseClaudeCli(string stdout)
+    {
+        int start = stdout.IndexOf('{', StringComparison.Ordinal);
+        if (start < 0) return LlmResult.Fail(LlmFailure.InvalidResponse);
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout.AsMemory(start));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || StringOf(root, "type") != "result") return LlmResult.Fail(LlmFailure.InvalidResponse);
+
+            string? result = StringOf(root, "result");
+            if (IsTrue(root, "is_error"))
+            {
+                if (result is not null && LooksLikeCliLoginProblem(result)) return LlmResult.Fail(LlmFailure.CliNotLoggedIn, "Claude CLI");
+                return root.TryGetProperty("api_error_status", out var api) && api.ValueKind == JsonValueKind.Number && api.TryGetInt32(out int status)
+                    ? FromStatus(status)
+                    : LlmResult.Fail(LlmFailure.CliFailed, "the CLI reported an error");
+            }
+            if (StringOf(root, "subtype") is not "success") return LlmResult.Fail(LlmFailure.CliFailed, StringOf(root, "subtype") ?? "no result type");
+
+            switch (StringOf(root, "stop_reason"))
+            {
+                case "end_turn" or "stop_sequence":
+                    break;
+                case "max_tokens":
+                    return LlmResult.Fail(LlmFailure.Incomplete, "output token limit");
+                case "model_context_window_exceeded":
+                    return LlmResult.Fail(LlmFailure.Incomplete, "context window exceeded");
+                case "refusal":
+                    return LlmResult.Fail(LlmFailure.Blocked, "refusal");
+                case null when StringOf(root, "terminal_reason") == "completed":
+                    break;
+                case var other:
+                    return LlmResult.Fail(LlmFailure.Incomplete, other ?? "no stop reason");
+            }
+            return WithUsage(NonEmpty(result), ClaudeCliUsage(root));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return LlmResult.Fail(LlmFailure.InvalidResponse);
+        }
+    }
+
+    /// <summary>"usage" of the CLI's result: everything the model read (cached or not) in, the answer out.</summary>
+    private static TokenUsage? ClaudeCliUsage(JsonElement root) =>
+        root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object &&
+        Count(usage, "input_tokens") is { } input && Count(usage, "output_tokens") is { } output
+            ? new TokenUsage(input + (Count(usage, "cache_creation_input_tokens") ?? 0) + (Count(usage, "cache_read_input_tokens") ?? 0), output)
+            : null;
 
     private static readonly string[] CliLoginMarkers = ["log in", "login", "not logged in", "authentication", "invalid api key", "oauth"];
 

@@ -12,19 +12,21 @@ internal enum CaptureSource
     Clipboard,
 }
 
-internal sealed record OperationRequest(CaptureSource Source, string? Level = null, HotkeyChord? Trigger = null);
+/// <param name="ModeId">The mode to use. Null for the two main shortcuts, which ask or use the default mode.</param>
+internal sealed record OperationRequest(CaptureSource Source, string? ModeId = null, HotkeyChord? Trigger = null);
 
 /// <summary>
-/// Runs one rewrite: capture, confirmation and level choice, provider call, clipboard commit and
-/// paste-back. The working indicator is shown from the provider call until the result is delivered.
-/// Only one operation is current: starting a new one cancels and invalidates the previous one. A result
-/// reaches the clipboard only if the operation is still current and the clipboard still holds the
-/// captured item; otherwise it is kept in <see cref="LastResult"/> for an explicit "Copy last result".
+/// Runs one rewrite: capture, confirmation and mode choice, the check that the text fits the model, the provider
+/// call, the check of the result's length, clipboard commit and paste-back. The working indicator is shown from
+/// the provider call until the result is delivered. Only one operation is current: starting a new one cancels and
+/// invalidates the previous one. A result reaches the clipboard only if the operation is still current and the
+/// clipboard still holds the captured item; otherwise it is kept in <see cref="LastResult"/> for an explicit
+/// "Copy last result". A result never replaces the text in part: the whole text is sent, and a result that is
+/// incomplete, or suspiciously short or long, is not used without the user's say.
 /// </summary>
 /// <remarks>
-/// Call <see cref="RunAsync"/>, <see cref="Cancel"/> and <see cref="CopyLastResultAsync"/> on the UI
-/// thread, because they show windows through <see cref="IOperationUi"/>. <see cref="Shutdown"/> may be
-/// called from any thread.
+/// Call <see cref="RunAsync"/>, <see cref="Cancel"/> and <see cref="CopyLastResultAsync"/> on the UI thread,
+/// because they show windows through <see cref="IOperationUi"/>. <see cref="Shutdown"/> may be called from any thread.
 /// </remarks>
 internal sealed class OperationCoordinator
 {
@@ -32,8 +34,9 @@ internal sealed class OperationCoordinator
     private readonly ISelectionCapture _capture;
     private readonly ITextProvider _provider;
     private readonly IOperationUi _ui;
-    private readonly Func<Settings> _settings;
+    private readonly Func<AppConfig> _config;
     private readonly IResultPaster? _paster;
+    private readonly IRewriteStatistics? _statistics;
 
     private long _generation;
     private CancellationTokenSource? _active;
@@ -42,18 +45,25 @@ internal sealed class OperationCoordinator
 
     private readonly record struct Notification(string Message, NotificationKind Kind);
 
+    /// <summary>The provider's answer: text to deliver, or why there is none.</summary>
+    private sealed record Rewritten(string? Output = null, Notification? Stop = null, string? TooLong = null);
+
     public OperationCoordinator(IClipboardGateway clipboard, ISelectionCapture capture, ITextProvider provider,
-        IOperationUi ui, Func<Settings> settings, IResultPaster? paster = null)
+        IOperationUi ui, Func<AppConfig> config, IResultPaster? paster = null, IRewriteStatistics? statistics = null)
     {
         _clipboard = clipboard;
         _capture = capture;
         _provider = provider;
         _ui = ui;
-        _settings = settings;
+        _config = config;
         _paster = paster;
+        _statistics = statistics;
     }
 
     public string? LastResult => Volatile.Read(ref _lastResult);
+
+    /// <summary>True from the start of a rewrite until it has pasted, copied or given up. An update waits for this.</summary>
+    public bool IsBusy => Volatile.Read(ref _active) is not null;
 
     public async Task RunAsync(OperationRequest request)
     {
@@ -66,14 +76,14 @@ internal sealed class OperationCoordinator
 
         bool IsCurrent() => !_shutdown && Interlocked.Read(ref _generation) == generation && !ct.IsCancellationRequested;
 
-        var settings = _settings();
+        var config = _config();
         IntPtr notifyWindow = IntPtr.Zero;
         var stage = "capture";
 
         try
         {
             CaptureResult capture = request.Source == CaptureSource.Selection
-                ? await _capture.CaptureSelectionAsync(request.Trigger, settings, ct)
+                ? await _capture.CaptureSelectionAsync(request.Trigger, config.Capture, ct)
                 : await ReadCopiedTextAsync(ct);
 
             notifyWindow = capture.SourceWindow;
@@ -88,24 +98,46 @@ internal sealed class OperationCoordinator
             Diagnostics.Log("capture", $"{request.Source} ok: {capture.Text!.Length} chars, uncertain source: {capture.SourceUncertain}");
 
             stage = "confirm";
-            string? level = await ConfirmAndChooseLevelAsync(request, capture, settings, IsCurrent, ct);
-            if (level is null || !IsCurrent()) return;
+            var mode = await ConfirmAndChooseModeAsync(request, capture, config, IsCurrent, ct);
+            if (mode is null || !IsCurrent()) return;
+            var rewrite = new RewriteRequest(capture.Text!, mode.Prompt, config.Resolve(mode));
 
             // Watch for clicks and typing while waiting: either can move the caret, so pasting afterwards
             // could put the text somewhere else.
-            using var watch = request.Source == CaptureSource.Selection && settings.PasteResult ? _paster?.BeginWatch() : null;
+            bool paste = request.Source == CaptureSource.Selection && config.Capture.PasteResult && _paster is not null;
+            using var watch = paste ? _paster!.BeginWatch() : null;
 
             stage = "rewrite";
-            Notification? outcome;
-            _ui.SetBusy(true);
+            Rewritten rewritten;
+            LengthCheck? suspicious = null;
+            Notification? outcome = null;
+            _ui.SetBusy(true, EstimateDuration(rewrite));
             try
             {
-                outcome = await RewriteAndDeliverAsync(capture, level, settings, watch, IsCurrent, ct);
+                rewritten = await RewriteAsync(rewrite, config, IsCurrent, ct);
+                if (rewritten.Output is { } output)
+                {
+                    suspicious = LengthRule.Check(mode.ExpectedLength, rewrite.Text, output);
+                    if (suspicious is null) outcome = await DeliverAsync(capture, output, config, watch, IsCurrent, ct);
+                }
             }
             finally
             {
                 _ui.SetBusy(false);
             }
+            if (!IsCurrent()) return;
+
+            if (rewritten.TooLong is { } tooLong)
+            {
+                _ui.WarnTooLong(tooLong);
+                return;
+            }
+            if (suspicious is not null)
+            {
+                stage = "length";
+                outcome = await DecideAboutLengthAsync(capture, rewritten.Output!, suspicious, config, watch, IsCurrent, ct);
+            }
+            outcome ??= rewritten.Stop;
 
             if (outcome is { } o && IsCurrent()) _ui.Notify(o.Message, o.Kind, notifyWindow);
         }
@@ -118,7 +150,8 @@ internal sealed class OperationCoordinator
             Diagnostics.Error(stage, ex);
             if (IsCurrent())
             {
-                _ui.Notify(@"Unexpected error. Details are in %LOCALAPPDATA%\CopyFixPaste\logs.", NotificationKind.Error, notifyWindow);
+                var where = Diagnostics.LogDirectory is { } folder ? $" Details are in {folder}." : "";
+                _ui.Notify("Unexpected error." + where, NotificationKind.Error, notifyWindow);
             }
         }
         finally
@@ -149,7 +182,7 @@ internal sealed class OperationCoordinator
             return ClipboardWriteStatus.Failed;
         }
 
-        var status = await _clipboard.WriteTextAsync(text, null, _settings().KeepHistory, () => !_shutdown);
+        var status = await _clipboard.WriteTextAsync(text, null, _config().Clipboard.KeepHistory, () => !_shutdown);
         if (status == ClipboardWriteStatus.Written) _ui.Notify("Result copied", NotificationKind.Success, notifyWindow);
         else _ui.Notify("Couldn't write to the clipboard", NotificationKind.Error, notifyWindow);
         return status;
@@ -175,64 +208,151 @@ internal sealed class OperationCoordinator
     }
 
     /// <summary>
-    /// Asks whatever must be asked before the text leaves the machine. Returns the level to use, or null
-    /// when the user declined.
+    /// Asks whatever must be asked before the text leaves the machine. Returns the mode to use, or null when the
+    /// user declined.
     /// </summary>
-    private async Task<string?> ConfirmAndChooseLevelAsync(OperationRequest request, CaptureResult capture, Settings settings,
+    private async Task<Mode?> ConfirmAndChooseModeAsync(OperationRequest request, CaptureResult capture, AppConfig config,
         Func<bool> isCurrent, CancellationToken ct)
     {
         string text = capture.Text!;
-        if (text.Length > settings.CharCountThreshold &&
-            !await _ui.ConfirmLongTextAsync(text.Length, settings.CharCountThreshold, ct))
-        {
-            return null;
-        }
+        int limit = config.Capture.CharacterLimit;
+        if (text.Length > limit && !await _ui.ConfirmLongTextAsync(text.Length, limit, ct)) return null;
         if (!isCurrent()) return null;
 
-        var preview = new SendPreview(text, $"{Providers.DisplayName(settings.LlmProvider)} · {settings.ActiveModel}",
-            capture.SourceApp, capture.SourceUncertain);
-        bool needsConfirmation = capture.SourceUncertain || settings.ConfirmBeforeSending;
+        var mode = config.FindMode(request.ModeId);
+        if (request.ModeId is not null && mode is null) Diagnostics.Log("confirm", "the shortcut's mode no longer exists; using the default mode");
+        mode ??= config.DefaultMode;
 
-        string? level = request.Level;
-        if (level is null && settings.PromptSelectionMode == SelectionModes.Popup)
+        SendPreview Preview(Mode m) => new(text, config.Resolve(m).Label, capture.SourceApp, capture.SourceUncertain);
+        bool needsConfirmation = capture.SourceUncertain || config.Capture.ConfirmBeforeSending;
+
+        if (request.ModeId is null && config.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.Popup)
         {
-            level = await _ui.ChooseLevelAsync(preview, ct);
-            if (level is null || !isCurrent()) return null;
+            var choices = config.Modes.Select(m => new ModeChoice(m.Id, m.Name, config.Resolve(m).Label)).ToList();
+            var chosen = await _ui.ChooseModeAsync(Preview(config.DefaultMode), choices, ct);
+            if (chosen is null || !isCurrent()) return null;
+            mode = config.FindMode(chosen);
+            if (mode is null) return null;
             needsConfirmation = false; // the popup shows the captured text and provider
         }
-        level ??= settings.DefaultPromptLevel;
 
-        if (needsConfirmation && !await _ui.ConfirmSendAsync(preview, ct)) return null;
-        return level;
+        if (needsConfirmation && !await _ui.ConfirmSendAsync(Preview(mode), ct)) return null;
+        return mode;
     }
 
     /// <summary>
-    /// Everything that happens while the working indicator is visible: the provider call, the clipboard
-    /// commit and the paste. Returns what to tell the user afterwards, or null for nothing.
+    /// Checks that the whole text fits the model, then sends it. Nothing is sent when it doesn't fit: a model that
+    /// saw only part of the text would return a result that replaces all of it.
     /// </summary>
-    private async Task<Notification?> RewriteAndDeliverAsync(CaptureResult capture, string level, Settings settings,
+    private async Task<Rewritten> RewriteAsync(RewriteRequest rewrite, AppConfig config, Func<bool> isCurrent, CancellationToken ct)
+    {
+        var setup = rewrite.Setup;
+        var limit = await _provider.GetContextLimitAsync(rewrite, config.Providers, ct);
+        if (ContextBudget.Check(rewrite, limit) is { Fits: false } tooLong)
+        {
+            Diagnostics.Log("preflight", $"{setup.Provider}: too long, about {tooLong.Needed} of {tooLong.Available} {tooLong.Unit}");
+            return new Rewritten(TooLong: tooLong.Message);
+        }
+        if (!isCurrent()) return new Rewritten();
+
+        var clock = Stopwatch.StartNew();
+        var result = await _provider.ProcessAsync(rewrite, config.Providers, ct);
+        Diagnostics.Log("provider", $"{setup.Provider} thinking {setup.Thinking}: {result.Failure} in {clock.ElapsedMilliseconds} ms");
+        RecordStatistics(new RewriteRecord(setup, rewrite.Prompt, rewrite.Text, result, clock.Elapsed), config);
+
+        if (!isCurrent()) return new Rewritten(); // superseded or cancelled: discard silently
+        if (!result.IsSuccess) return new Rewritten(Stop: new(result.UserMessage, NotificationKind.Error));
+        if (string.Equals(result.Text, rewrite.Text, StringComparison.Ordinal))
+            return new Rewritten(Stop: new("No changes needed", NotificationKind.Info));
+        return new Rewritten(result.Text);
+    }
+
+    /// <summary>The expected duration for the progress bar, or null without statistics (the indicator then guesses).</summary>
+    private TimeSpan? EstimateDuration(RewriteRequest rewrite)
+    {
+        try
+        {
+            return _statistics?.Estimate(rewrite.Setup, rewrite.Text.Length);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("estimate", ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Counts a finished call. A cancelled one says nothing about the provider and is left out. Statistics never stop
+    /// a rewrite: a failure here is only logged.
+    /// </summary>
+    private void RecordStatistics(RewriteRecord record, AppConfig config)
+    {
+        if (_statistics is null || record.Result.Failure == LlmFailure.Cancelled) return;
+        try
+        {
+            _statistics.Record(record, config.Statistics.Enabled);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("statistics", ex);
+        }
+    }
+
+    /// <summary>
+    /// A result much shorter or longer than its text may be incomplete. It is kept under "Copy last result" and used
+    /// only as the user decides; without an answer it is discarded.
+    /// </summary>
+    private async Task<Notification?> DecideAboutLengthAsync(CaptureResult capture, string output, LengthCheck check, AppConfig config,
         IPasteWatch? watch, Func<bool> isCurrent, CancellationToken ct)
     {
-        string text = capture.Text!;
-        var clock = Stopwatch.StartNew();
-        var result = await _provider.ProcessAsync(text, settings.GetPrompt(level), settings, ct);
-        Diagnostics.Log("provider", $"{settings.LlmProvider} level {level}: {result.Failure} in {clock.ElapsedMilliseconds} ms");
-
-        if (!isCurrent()) return null; // superseded or cancelled: discard silently
-        if (!result.IsSuccess) return new(result.UserMessage, NotificationKind.Error);
-
-        string output = result.Text!;
-        if (string.Equals(output, text, StringComparison.Ordinal)) return new("No changes needed", NotificationKind.Info);
-
+        Diagnostics.Log("length", $"result {check.OutputLength} of {check.InputLength} chars; asking");
         Volatile.Write(ref _lastResult, output);
         _ui.LastResultChanged(true);
 
-        var status = await _clipboard.WriteTextAsync(output, capture.Sequence, settings.KeepHistory, isCurrent);
+        // A click or key press while waiting already rules out pasting.
+        bool canPaste = watch is { UserActed: false };
+        var decision = await _ui.AskAboutLengthAsync(check, canPaste, ct);
+        Diagnostics.Log("length", decision.ToString());
+        if (!isCurrent()) return null;
+
+        switch (decision)
+        {
+            case LengthDecision.Paste when canPaste:
+            {
+                // The same watch as before the question: a click on the question itself doesn't count (it is our own
+                // window), but a click or key press in the source app while it was open does, since the caret may
+                // have moved. The question doesn't take the focus, so typing goes to the source app.
+                if (watch is { UserActed: false }) return await DeliverAsync(capture, output, config, watch, isCurrent, ct);
+                var copied = await DeliverAsync(capture, output, config, null, isCurrent, ct);
+                string paste = config.Capture.KeystrokeStyle == KeystrokeStyle.Insert ? "Shift+Insert" : "Ctrl+V";
+                return copied?.Kind == NotificationKind.Success
+                    ? new($"Result copied, not pasted: you clicked or typed while the question was open. Press {paste} to paste it.",
+                        NotificationKind.Info)
+                    : copied;
+            }
+            case LengthDecision.Paste or LengthDecision.CopyOnly:
+                return await DeliverAsync(capture, output, config, null, isCurrent, ct);
+            default:
+                return new("Result not used. It is under tray menu > Copy last result.", NotificationKind.Info);
+        }
+    }
+
+    /// <summary>
+    /// Writes the result to the clipboard and, with a <paramref name="watch"/>, pastes it over the selection. Returns
+    /// what to tell the user afterwards, or null for nothing.
+    /// </summary>
+    private async Task<Notification?> DeliverAsync(CaptureResult capture, string output, AppConfig config, IPasteWatch? watch,
+        Func<bool> isCurrent, CancellationToken ct)
+    {
+        Volatile.Write(ref _lastResult, output);
+        _ui.LastResultChanged(true);
+
+        var status = await _clipboard.WriteTextAsync(output, capture.Sequence, config.Clipboard.KeepHistory, isCurrent);
         Diagnostics.Log("commit", status.ToString());
 
         return status switch
         {
-            ClipboardWriteStatus.Written when watch is not null => await PasteAsync(capture, settings, watch, isCurrent, ct),
+            ClipboardWriteStatus.Written when watch is not null => await PasteAsync(capture, config.Capture, watch, isCurrent, ct),
             ClipboardWriteStatus.Written => new("Result copied", NotificationKind.Success),
             ClipboardWriteStatus.Changed => new(
                 "The clipboard changed while waiting, so the result wasn't copied. Use tray menu > Copy last result.",
@@ -242,7 +362,7 @@ internal sealed class OperationCoordinator
         };
     }
 
-    private async Task<Notification> PasteAsync(CaptureResult capture, Settings settings, IPasteWatch watch, Func<bool> isCurrent,
+    private async Task<Notification> PasteAsync(CaptureResult capture, CaptureSettings settings, IPasteWatch watch, Func<bool> isCurrent,
         CancellationToken ct)
     {
         uint written = _clipboard.SequenceNumber;

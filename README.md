@@ -10,11 +10,24 @@ CopyFixPaste is a Windows tray app that rewrites text with an LLM. Select text i
 
 ## Install
 
-The portable package, `CopyFixPaste-<version>-win-x64-portable.zip`, needs no installation and no .NET. Unpack it to a folder of your choice, such as `%LOCALAPPDATA%\Programs\CopyFixPaste`, and run `CopyFixPaste.exe`. The app has no main window; it adds an icon to the notification area. To update, quit it from the tray menu and replace the exe. Settings stay in `%LOCALAPPDATA%\CopyFixPaste`, not in the program folder.
+Download `CopyFixPaste-<version>-win-x64-portable.zip` from the [releases](https://github.com/ristflo/CopyFixPaste/releases), unpack it anywhere and run `CopyFixPaste.exe`. It needs no .NET. The app has no main window; it adds an icon to the notification area. The first start takes a few seconds longer, because the exe unpacks WPF's native libraries into a cache folder.
 
-The first start takes a few seconds longer, because the exe unpacks WPF's native libraries into a cache folder.
+On the first start CopyFixPaste asks two questions:
 
-To start it at sign-in, turn on **Start CopyFixPaste when you sign in to Windows** in Settings. This adds it to the per-user Run key, needs no admin rights, and appears in Windows Settings > Apps > Startup. After moving `CopyFixPaste.exe`, turn the option on again. Only one instance runs per session: starting it a second time does nothing.
+- **Settings**: with no settings found, start with the defaults or load a settings file (an export from another computer, or the `settings.json` of version 1.1). If CopyFixPaste 1.1 was used before, its settings are taken over without asking, and the 1.1 file is left unchanged, so 1.1 still runs.
+- **Install CopyFixPaste for this user (recommended)** or **Run it from this folder**. Installing copies the exe, the documents and the settings to `%LOCALAPPDATA%\Programs\CopyFixPaste`, adds a Start-menu entry and an entry in Windows Settings > Apps > Installed apps, and needs no admin rights. CopyFixPaste then restarts from there and offers to delete the copy you started. "Run it from this folder" is remembered; **Install for this user** on the App page of Settings installs later.
+
+Settings then open on the Modes page once. To start CopyFixPaste at sign-in, turn on **Start when you sign in to Windows** in Settings > App. This adds it to the per-user Run key and appears in Windows Settings > Apps > Startup. Only one instance runs per session: starting it again (from the Start menu, say) opens its Settings.
+
+### Update
+
+CopyFixPaste checks GitHub for a new version two minutes after it starts and then once a day (**Check for updates once a day**, on by default). A new version shows a notification and a line on the App page with **Install now**, **Release notes** and **Skip this version**; **Check now** checks at once. With **Install updates automatically** (off by default) it installs as soon as no rewrite runs and Settings is closed.
+
+An update downloads the release's portable zip into the `updates` folder next to the settings, checks it against the release's `.sha256` file and that the exe in it is CopyFixPaste in the release's version, and only then swaps the exe: the running one is renamed to `CopyFixPaste.exe.old`, the new one moves in and starts, and it deletes the old exe and the download. Without the checksum file, or if anything doesn't match, nothing is installed and the App page points to the release page, where you can download it by hand: quit CopyFixPaste and replace the exe.
+
+### Uninstall
+
+An installed copy is removed in Windows Settings > Apps > Installed apps, or with **Uninstall…** in Settings > App. A copy that runs from its own folder has **Delete this copy…** there instead. Both ask first, and then whether to delete your settings, statistics and logs too; that answer also removes the API keys from Windows Credential Manager. Only CopyFixPaste's own files are deleted, each by its name: the exe, its README, license files and, if you chose so, the settings, statistics, logs and downloaded updates. A folder is removed only when nothing else is left in it and it is CopyFixPaste's own (the install folder, or one named CopyFixPaste…), so a copy in Downloads or on the Desktop leaves those folders alone. The removal runs in a small script after CopyFixPaste has exited, since a running exe can't be deleted. The Start-menu entry, the start-up entry and the installed-apps entry are removed only when they belong to that copy.
 
 ## Build
 
@@ -24,33 +37,48 @@ dotnet test CopyFixPaste.slnx -c Release --no-build
 tools\make-portable.ps1
 ```
 
-`tools\make-portable.ps1` runs the tests, publishes a single self-contained `CopyFixPaste.exe` and packs it with this README, the license and the third-party licenses into `dist\CopyFixPaste-<version>-win-x64-portable.zip`.
+`tools\make-portable.ps1` runs the tests, publishes a single self-contained `CopyFixPaste.exe` and packs it with this README, the license and the third-party licenses into `dist\CopyFixPaste-<version>-win-x64-portable.zip`. Next to it, it writes `<zip>.sha256` (the hash and the file name, as `sha256sum` writes them). A release needs both files: the updater installs nothing without the checksum.
 
 ## Use
 
 | Action | Default shortcut | What it does |
 | --- | --- | --- |
 | Rewrite selection | Ctrl+Shift+Alt+F | Copies the selected text, rewrites it and pastes the result over the selection. |
-| Rewrite copied text | Ctrl+Shift+Alt+V | Rewrites the text on the clipboard and copies the result. Sends no keystrokes. |
+| Rewrite clipboard | Ctrl+Shift+Alt+V | Rewrites the text on the clipboard and copies the result. Sends no keystrokes. |
 
-Each rewrite uses one of four levels. Their prompts can be edited in Settings.
+Each rewrite uses a mode: a prompt, optionally with its own provider, model and thinking level. There are four modes to start with; Settings can change them and add more.
 
-| Level | Purpose |
+| Mode | Purpose |
 | --- | --- |
-| A: Grammar only | Fixes spelling and obvious grammar mistakes. |
-| B: Improve text | Fixes grammar and improves the flow, close to the original. |
-| C: Professional rewrite | Rewrites the text in a short, professional style. |
-| D: Generate prompt | Turns the text into a structured prompt. |
+| Grammar only | Fixes spelling and obvious grammar mistakes. |
+| Improve text | Fixes grammar and improves the flow, close to the original. |
+| Professional rewrite | Rewrites the text in a short, professional style. |
+| Generate prompt | Turns the text into a structured prompt. |
 
-Level selection has three modes:
+The two main shortcuts either use the default mode (Improve text unless you change it) or show a popup at the pointer that lists the modes with the provider and model each would use. In the popup, press a mode's number or its underlined letter, or click it. Esc or a click elsewhere cancels. Each mode can also have two shortcuts of its own: one rewrites the selection, the other the clipboard, with that mode.
 
-- **Default level** (the default): the two shortcuts use the default level, B unless you change it.
-- **Popup**: a popup at the pointer asks for the level. Press A to D or 1 to 4, or click. Esc or a click elsewhere cancels.
-- **Per-level shortcuts**: one shortcut per level (Ctrl+Shift+1 to Ctrl+Shift+4), each running Rewrite selection with that level. The two main shortcuts use the default level.
+A spinner follows the pointer while the provider works, and a short notification reports the outcome. Instead of the spinner, Settings > App offers a progress bar below the pointer. It fills towards the time that rewrites of similar length with the same provider, model and thinking level took before. Until there are enough of them, it uses a typical time for the provider. Starting a new rewrite cancels the one that is running.
 
-A spinner follows the pointer while the provider works, and a short notification reports the outcome. Starting a new rewrite cancels the one that is running.
+The tray menu has **Rewrite clipboard**, **Rewrite clipboard with** (a mode), **Copy last result**, **Cancel rewrite**, **Settings** and **Exit**. Click the icon to open Settings; right-click it for the menu. **Copy last result** puts the most recent result back on the clipboard; use it when a result was not copied or you have copied something else since.
 
-The tray menu has **Rewrite copied text**, **Copy last result**, **Cancel rewrite**, **Settings** and **Exit**. Click the icon to open Settings; right-click it for the menu. **Copy last result** puts the most recent result back on the clipboard; use it when a result was not copied or you have copied something else since.
+## Settings
+
+Click the tray icon to open Settings. The global shortcuts keep working while it is open and use the saved settings until you save; only while you are recording a shortcut are they switched off, so that the keys you press reach the recorder. **Save** (or Ctrl+S) checks everything first and saves nothing if a shortcut can't be registered.
+
+| Page | What it holds |
+| --- | --- |
+| Modes | The list of modes (add, duplicate, delete, drag or Alt+Up/Down to reorder) and, for the selected one, its name, prompt, provider, model, thinking level, expected result length and its two shortcuts. Thinking levels the provider can't do are greyed out, with the reason in the hover help. |
+| Shortcuts | The two main shortcuts, what they do (default mode or popup), the default mode and an overview of every shortcut with any conflict. |
+| Providers | The default provider and each provider's key, URL, path or model. **Check connection** tests the provider selected in the list. |
+| Capture & clipboard | Keystrokes, paste-back, confirmation, the character limit, the apps that get no keystrokes, and the clipboard history settings. |
+| Statistics | Whether rewrites are counted, and the counts: rewrites, words, tokens and the average time, with a chart by day, week, month or year. Point at a column for its details. **Reset statistics…** deletes the counts. |
+| App | Start with Windows, hover help, the working indicator, updates (check, install, release notes, skip), installation (install, uninstall, delete), the settings file (open, export, import, reset) and the version. |
+
+Pointing at a setting shows what it does; **Show help when pointing at a setting** turns that off. When the settings format changes (after an update or an import), changed settings are marked **Updated** for three days and their pages carry a dot; the bar at the top lists them.
+
+**Conflict warnings**: a shortcut that another shortcut of CopyFixPaste already uses can't be saved. With **Warn about shortcut conflicts** on (the default), Settings and the start-up notification also name keys that Windows or common apps use (such as Win+V or VS Code's Ctrl+Shift+P), warn that Ctrl+Alt is AltGr on many keyboard layouts; Settings also says when another app holds the keys right now.
+
+**Windows clipboard**: the two Windows settings, clipboard history (Win+V) and syncing across devices, are the same ones as in Windows Settings > System > Clipboard; CopyFixPaste writes them only when you change them and save. When your organisation's policy turns a feature off, its switch is disabled. If Win+V doesn't show the history at once after turning it on, sign out and in again.
 
 ## When the result is pasted
 
@@ -68,74 +96,86 @@ The result is plain text; formatting is not kept. Undo a paste with Ctrl+Z in th
 
 ## Providers
 
-Choose the provider in Settings. **Check connection** tests the current choice before you save.
+Choose the default provider in Settings, and a different one per mode if you like. **Check connection** tests a provider with the values entered, before you save.
 
 | Provider | Needs | Notes |
 | --- | --- | --- |
 | Local model | A running Ollama, llama.cpp or vLLM server and its URL | Uses the model that is running and never loads or unloads one. The preferred model matters only when several are running. |
-| Claude CLI | Claude Code installed and signed in | Runs a separate `claude -p` without tools, MCP servers, your `CLAUDE.md` or a saved session. It uses the CLI's own login and does not affect an open conversation. |
+| Claude CLI | Claude Code installed and signed in | Runs a separate `claude -p` without tools, MCP servers, your `CLAUDE.md` or a saved session. It uses the CLI's own login and does not affect an open conversation. CopyFixPaste reads the CLI's JSON output, so an answer that was cut off or failed is recognised and never pasted. |
 | Antigravity CLI | The Antigravity CLI (`agy`) installed and signed in | Runs a separate `agy -p` in an empty folder with your Google sign-in. This is the way to use Gemini models without an API key: Google replaced the Gemini CLI with it in 2026. |
 | Gemini API | A Gemini API key | This is Google's public API with its own key. To use your Google sign-in instead, choose the Antigravity CLI. |
 | Claude API | An Anthropic API key | The default model is `claude-haiku-5-5`. Use `claude-sonnet-5-5` or `claude-opus-5-5` for harder prompts. |
 
-The local server URL defaults to `http://127.0.0.1:11434`, Ollama's port. llama.cpp's `llama-server` listens on 8080 by default and vLLM on 8000. A trailing `/v1` is accepted. The request asks the model not to think, because a rewrite should come back quickly.
+The local server URL defaults to `http://127.0.0.1:11434`, Ollama's port. llama.cpp's `llama-server` listens on 8080 by default and vLLM on 8000. A trailing `/v1` is accepted. With the thinking level Default or Off, the request asks the model not to think, because a rewrite should come back quickly; Low, Medium and High ask for that much reasoning.
 
 The Claude CLI is looked for on `PATH`, in `%USERPROFILE%\.local\bin` and in `%APPDATA%\npm`. Set its path in Settings if it is elsewhere.
 
-The Antigravity CLI is looked for on `PATH` and in `%LOCALAPPDATA%\agy\bin`, where its installer puts it. Unlike the Claude CLI, it can't be told to run without tools or with its own system prompt, so the level prompt and the text are sent together as the `-p` argument. This limits the text to about 30,000 characters. Actions you haven't approved in its settings are refused, and its empty working folder gives it no files to read. Its model IDs, such as `gemini-4-hydrogen-low`, are listed by `agy models`; leave the model empty for its default. A rewrite takes 10 to 20 seconds. The CLI saves every run as a conversation, which holds the text, so CopyFixPaste deletes it once the result is back. A cancelled rewrite can leave one behind; `agy conversations list` shows them and `agy conversations clean` removes them.
+The Antigravity CLI is looked for on `PATH` and in `%LOCALAPPDATA%\agy\bin`, where its installer puts it. Unlike the Claude CLI, it can't be told to run without tools or with its own system prompt, so the mode's prompt and the text are sent together as the `-p` argument. This limits the text to about 30,000 characters. Actions you haven't approved in its settings are refused, and its empty working folder gives it no files to read. Its model IDs, such as `gemini-4-hydrogen-low`, are listed by `agy models`; leave the model empty for its default. A rewrite takes 10 to 20 seconds. The CLI saves every run as a conversation, which holds the text, so CopyFixPaste deletes it once the result is back. A cancelled rewrite can leave one behind; `agy conversations list` shows them and `agy conversations clean` removes them.
 
-API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` and `CopyFixPaste/Gemini`, never in `settings.json`. Each provider reads only its own key.
+API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` and `CopyFixPaste/Gemini`, never in the settings file. Each provider reads only its own key.
 
 ## Limits
 
-- Terminals receive no keystrokes, because Ctrl+C interrupts the running program there. The list of such apps is in Settings. Windows that run as administrator receive none either, because Windows blocks input from normal apps. In both cases, copy the text yourself and use Rewrite copied text.
-- Rewrite selection makes the source app copy your selection. That copy replaces your previous clipboard item and appears in the clipboard history as usual, even if you cancel. Use Rewrite copied text when the previous item matters.
+- Terminals receive no keystrokes, because Ctrl+C interrupts the running program there. The list of such apps is in Settings. Windows that run as administrator receive none either, because Windows blocks input from normal apps. In both cases, copy the text yourself and use Rewrite clipboard.
+- Rewrite selection makes the source app copy your selection. That copy replaces your previous clipboard item and appears in the clipboard history as usual, even if you cancel. Use Rewrite clipboard when the previous item matters.
 - In VS Code, Ctrl+C with no selection copies the whole line, so Rewrite selection then rewrites that line.
 - Apps that give Ctrl+C or Ctrl+V another meaning need the Ctrl+Insert and Shift+Insert pair, which you can choose in Settings.
+- **Long texts**: a rewrite replaces the whole text or nothing. Before sending, CopyFixPaste checks that the text fits the model (a local server is asked for its context size) and says so at the pointer when it doesn't; nothing is sent then. A response that shows the model saw only part of the text changes nothing. For modes whose **Expected result length** is *About the same as the text* (Grammar only, Improve text and new modes), a result much shorter or longer than a text of over 400 characters is not pasted without asking.
 - Rewrite selection was tested in the VS Code editor, in the Claude Code, Codex and Antigravity panels, in browsers and in the Codex app.
 
 ## Privacy
 
 - The text goes only to the provider you selected. With a local model it stays on the machine the server runs on.
 - CopyFixPaste asks before sending when it can't verify which app copied the text, and when the text is longer than the character limit (4,000 by default). **Confirm the text and provider before sending** makes it ask every time.
-- **Add the rewritten text to Windows clipboard history (Win+V)** controls only the text CopyFixPaste writes.
+- **Keep the rewritten text in the clipboard history** controls only the text CopyFixPaste writes. The two Windows clipboard switches in Settings change Windows' own settings and affect everything you copy.
 - The log holds stages, durations and error types. It never holds text, prompts, model output or keys.
+- The update check is one request to `api.github.com` for the latest release, with the generic User-Agent `CopyFixPaste-Updater` and nothing about you or your settings. Updates are downloaded only over HTTPS from GitHub (`github.com` and its download hosts). Turn off **Check for updates once a day** to stop the check.
+- The statistics file holds counts per day (rewrites, failures, words, tokens, total time) while **Collect statistics** is on. It also keeps the timing of recent rewrites even with statistics off: the time, provider, model, thinking level, number of characters in and out, duration and whether it worked. These timings drive the progress bar's estimate; the file holds no text. Reset statistics deletes the counts and keeps the timings.
 
 | File | Path |
 | --- | --- |
-| Settings | `%LOCALAPPDATA%\CopyFixPaste\settings.json` (the previous version is kept as `settings.json.bak`) |
-| Log | `%LOCALAPPDATA%\CopyFixPaste\logs\diagnostics.log` (moved to `diagnostics.1.log` above 256 KB) |
+| Settings | `CopyFixPaste.settings.jsonc` next to the exe, or in `%LOCALAPPDATA%\CopyFixPaste` when the exe's folder is not writable (the previous version is kept as `CopyFixPaste.settings.jsonc.bak`) |
+| Log | `logs\CopyFixPaste.diagnostics.log` in the same folder as the settings (moved to `CopyFixPaste.diagnostics.1.log` above 256 KB) |
+| Statistics | `CopyFixPaste.stats.json` in the same folder as the settings (a damaged file is renamed to `CopyFixPaste.stats.damaged-<time>.json` and a new one started) |
+| Updates | `updates\` in the same folder as the settings, while an update is downloaded and installed (the zip, its `.sha256` and the unpacked `CopyFixPaste-<version>` folder); emptied after it |
+| Installed program | `%LOCALAPPDATA%\Programs\CopyFixPaste`, with `CopyFixPaste.lnk` in the Start menu's Programs folder and the entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\CopyFixPaste` |
 
 ## Troubleshooting
 
 | Problem | What to do |
 | --- | --- |
-| "Shortcut not available" at start-up | Another app has registered the shortcut. Choose a different one in Settings. A global shortcut overrides the same keys in every app, so check your editor's shortcuts first (VS Code: Ctrl+K Ctrl+S). |
+| "Shortcut not available" at start-up | Another app has registered the shortcut. Choose a different one in Settings; the overview on the Shortcuts page shows each shortcut's status. A global shortcut overrides the same keys in every app, so check your editor's shortcuts first (VS Code: Ctrl+K Ctrl+S). |
 | "Claude CLI not found" or "Antigravity CLI not found" | Run `where claude` or `where agy` in a terminal and enter the path in Settings. |
 | "… needs a sign-in" | Run `claude` or `agy` once in a terminal and sign in. |
 | "No model is running" | Start a model on the local server. CopyFixPaste does not load one. |
-| "The app copied nothing" | Select text first. If the window runs as administrator or is a terminal, copy the text and use Rewrite copied text. |
+| A text is "too long" for an Ollama model that should fit it | CopyFixPaste uses the context Ollama loaded the model with: `context_length` in `/api/ps`, else the model's `num_ctx`, else Ollama's default of 4,096 tokens. An older Ollama started with a larger `OLLAMA_CONTEXT_LENGTH` reports neither, so the check assumes 4,096. Update Ollama, or set `num_ctx` in the model's Modelfile. |
+| "The app copied nothing" | Select text first. If the window runs as administrator or is a terminal, copy the text and use Rewrite clipboard. |
 | The result was not pasted | The notification gives the reason. The result is on the clipboard, or under **Copy last result**. |
+| An update failed | The App page says why. Nothing was changed; download the new version from the release page, quit CopyFixPaste and replace the exe. |
+| CopyFixPaste doesn't start after an update | The update keeps the previous exe as `CopyFixPaste.exe.old` until the new one has started. End any `CopyFixPaste.exe` in Task Manager, rename `CopyFixPaste.exe` to something else and `CopyFixPaste.exe.old` back to `CopyFixPaste.exe`, and start it. |
+| Starting CopyFixPaste does nothing | It is already running: the second start opens its Settings. Version 1.1, if it still runs, holds the same lock; quit it from its tray menu first. |
 | Anything else | Read the log. Each rewrite writes its stages and the type of any error. |
 
 ## Development
 
 | Folder | Contents |
 | --- | --- |
-| `Core` | The rewrite itself, free of Windows calls: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format and response parsers. |
-| `Services` | Windows and network: clipboard, input, global shortcuts, Credential Manager, the log, and the providers in `Services\Llm`. |
-| `Configuration` | `Settings`, its constants, and loading, saving and migrating `settings.json`. |
-| `UI` | The Settings window, the level popup, the confirmation dialog, the notification, the working indicator and the tray icon. |
+| `Core` | The rewrite itself, free of Windows calls: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format, response parsers, word counts and the completion estimate. |
+| `Services` | Windows and network: clipboard, input, global shortcuts, Credential Manager, the log, the providers in `Services\Llm`, the statistics file in `Services\Statistics`, the update check, download and exe swap in `Services\Updates`, and install, uninstall and delete in `Services\Installation`. |
+| `Configuration` | The config model (`AppConfig` and its sections), finding, loading, saving and migrating the config file, and change notices. |
+| `UI` | The Settings window (split by page into `SettingsWindow.*.cs`, styled by `Theme.xaml`, with hover texts in `HelpTexts.cs`), the mode popup, the prompts at the pointer, the confirmation dialog, the notification, the two working indicators, the statistics chart and the tray icon. |
 | `Assets` | The icon as SVG, and the tray icons made from it. Run `tools\make-icons.ps1` after changing the SVG. |
 | `tests` | xunit tests for all of the above. |
 
-`OperationCoordinator` runs one rewrite: capture, confirmation and level choice, provider call, clipboard commit and paste-back. It reaches the clipboard, keyboard input, the provider and the windows only through interfaces (`IClipboardGateway`, `IInputEnvironment`, `ITextProvider`, `IOperationUi`) and takes time from a `TimeProvider`, so the tests replace Windows with fakes and run without waiting. Provider tests use stub HTTP servers and a stub `claude.cmd`.
+`OperationCoordinator` runs one rewrite: capture, confirmation and mode choice, the check that the text fits the model, provider call, the check of the result's length, clipboard commit and paste-back. It reaches the clipboard, keyboard input, the provider and the windows only through interfaces (`IClipboardGateway`, `IInputEnvironment`, `ITextProvider`, `IOperationUi`) and takes time from a `TimeProvider`, so the tests replace Windows with fakes and run without waiting. Provider tests use stub HTTP servers and a stub `claude.cmd`.
 
-The level prompt is sent as the system prompt and the text as the user message, wrapped in `<text>` tags, so that text which reads like a question or an instruction is rewritten and not answered.
+The mode's prompt is sent as the system prompt and the text as the user message, wrapped in `<text>` tags, so that text which reads like a question or an instruction is rewritten and not answered.
 
-The version is major.minor and set in `CopyFixPaste.csproj`. Raise the minor number for new features and the major one for changes that break settings or habits.
+The version is major.minor and set in `CopyFixPaste.csproj`. Raise the minor number for new features and the major one for changes that break settings or habits. A release is tagged `v<version>` and carries the portable zip and its `.sha256` file; the updater compares the tag with the running version, including a build part such as 2.0.1. The zip is named with major.minor, plus the build part only when it is not 0. Attach the `.sha256` file before the zip, and check that a zip already attached to the release has the same SHA-256 as the local one (GitHub shows it as the asset's digest); if not, replace both files.
 
-Property names and values in `Settings` are the file format. When you rename a property in code, keep its stored name with `[JsonPropertyName]`. The build runs the .NET analyzers and the rules in `.editorconfig`, and must finish without warnings.
+Command-line arguments, used by the app itself: `--uninstall` (the uninstall entry in Windows), `--after-update <old version>` and `--wait-pid <pid>` (the updater and the installer start the new copy with these; it waits up to 15 seconds for the old process to exit and up to 30 seconds for its single-instance lock), and `--settings` (open Settings after start; a second instance passes it to the running one). A build of the source tree (a `CopyFixPaste.csproj` in the exe's folder or up to five folders above it) never installs, uninstalls, deletes or updates itself. Install and removal work only with the files `AppFiles` names; their tests run in temporary folders with a test registry key, and the cleanup script is tested as text, never run.
+
+Property names and values in `AppConfig` and its sections are the file format; keep a property's name when you rename it in code. `ConfigVersion` is the version of that format, independent of the app version. Every change of a default or of a setting's meaning raises `ConfigVersion` and adds a step to `ConfigMigrator` that reports the change as change notices, which Settings highlights for three days. The app version that wrote or migrated the file is recorded, but never used to decide on a migration. Unknown properties, written by a newer version, are kept when the file is saved. The build runs the .NET analyzers and the rules in `.editorconfig`, and must finish without warnings.
 
 ## License
 

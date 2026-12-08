@@ -21,6 +21,11 @@ public class ProviderHttpTests
         return store;
     }
 
+    private static ProviderSettings Providers(string defaultProvider) => new() { Default = defaultProvider };
+
+    private static RewriteRequest Request(string provider, string model, ThinkingLevel thinking = ThinkingLevel.Default,
+        string text = Text, string prompt = LevelPrompt) => new(text, prompt, new RewriteSetup(provider, model, thinking));
+
     private const string GeminiOk = """{"candidates":[{"content":{"parts":[{"text":"Fixed text"}]},"finishReason":"STOP"}]}""";
 
     private const string AnthropicOk = """
@@ -34,9 +39,8 @@ public class ProviderHttpTests
     {
         var stub = new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, GeminiOk));
         var router = new ProviderRouter(BothKeys(), stub);
-        var settings = new Settings { LlmProvider = Providers.Gemini, GeminiModel = "gemini-3.8-flash" };
-
-        var result = await router.ProcessAsync(Text, LevelPrompt, settings, CancellationToken.None);
+        var result = await router.ProcessAsync(Request(ProviderIds.Gemini, "gemini-3.8-flash"), Providers(ProviderIds.Gemini),
+            CancellationToken.None);
 
         Assert.True(result.IsSuccess);
         Assert.Equal("Fixed text", result.Text);
@@ -64,9 +68,8 @@ public class ProviderHttpTests
         var stub = new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, AnthropicOk));
         var anthropic = new AnthropicProvider(new HttpClient(stub), maxRetries: 0);
         var router = new ProviderRouter(BothKeys(), new StubHandler(_ => throw new InvalidOperationException()), anthropic);
-        var settings = new Settings { LlmProvider = Providers.Anthropic, AnthropicModel = "claude-haiku-5-5" };
-
-        var result = await router.ProcessAsync(Text, LevelPrompt, settings, CancellationToken.None);
+        var result = await router.ProcessAsync(Request(ProviderIds.Anthropic, "claude-opus-5-5"), Providers(ProviderIds.Anthropic),
+            CancellationToken.None);
 
         Assert.True(result.IsSuccess, result.Failure.ToString());
         Assert.Equal("Hello world", result.Text);
@@ -82,9 +85,11 @@ public class ProviderHttpTests
 
         // SDK 13.x sends the API key as a bearer token.
         Assert.Equal("Bearer " + AnthropicKey, request.Headers["authorization"]);
-        Assert.Contains("\"claude-haiku-5-5\"", request.Body);
+        Assert.Contains("\"claude-opus-5-5\"", request.Body);
         Assert.Contains("\"fallbacks\":\"default\"", request.Body);
         Assert.Contains("server-side-fallback", request.Headers["anthropic-beta"]);
+        Assert.False(body.RootElement.TryGetProperty("thinking", out _)); // Default sends what 1.1 sent
+        Assert.False(body.RootElement.TryGetProperty("output_config", out _));
         Assert.DoesNotContain(stub.Requests, r => r.Headers.Values.Any(v => v.Contains(GeminiKey)) || r.Body.Contains(GeminiKey));
     }
 
@@ -102,7 +107,7 @@ public class ProviderHttpTests
         var stub = new StubHandler(_ => StubHandler.Json(status, body));
         var provider = new AnthropicProvider(new HttpClient(stub), maxRetries: 0);
 
-        var result = await provider.ProcessAsync("system", "user", "claude-opus-5-5", AnthropicKey, CancellationToken.None);
+        var result = await provider.ProcessAsync("system", "user", "claude-opus-5-5", ThinkingLevel.Default, AnthropicKey, CancellationToken.None);
 
         Assert.Equal(Enum.Parse<LlmFailure>(expected), result.Failure);
         Assert.Null(result.Text);
@@ -113,7 +118,7 @@ public class ProviderHttpTests
     {
         var body = AnthropicOk.Replace("\"end_turn\"", "\"max_tokens\"");
         var provider = new AnthropicProvider(new HttpClient(new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, body))), maxRetries: 0);
-        var result = await provider.ProcessAsync("system", "user", "claude-opus-5-5", AnthropicKey, CancellationToken.None);
+        var result = await provider.ProcessAsync("system", "user", "claude-opus-5-5", ThinkingLevel.Default, AnthropicKey, CancellationToken.None);
         Assert.Equal(LlmFailure.Incomplete, result.Failure);
     }
 
@@ -125,7 +130,8 @@ public class ProviderHttpTests
         var stub = new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, GeminiOk));
         var router = new ProviderRouter(store, stub);
 
-        var result = await router.ProcessAsync("text", "prompt", new Settings { LlmProvider = Providers.Gemini }, CancellationToken.None);
+        var result = await router.ProcessAsync(Request(ProviderIds.Gemini, "gemini-3.8-flash", text: "text", prompt: "prompt"),
+            Providers(ProviderIds.Gemini), CancellationToken.None);
 
         Assert.Equal(LlmFailure.MissingCredential, result.Failure);
         Assert.Empty(stub.Requests);
@@ -137,8 +143,200 @@ public class ProviderHttpTests
         var wrapped = GeminiOk.Replace("Fixed text", "<text>\\nFixed text\\n</text>");
         var router = new ProviderRouter(BothKeys(), new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, wrapped)));
 
-        var result = await router.ProcessAsync(Text, LevelPrompt, new Settings { LlmProvider = Providers.Gemini }, CancellationToken.None);
+        var result = await router.ProcessAsync(Request(ProviderIds.Gemini, "gemini-3.8-flash"), Providers(ProviderIds.Gemini),
+            CancellationToken.None);
 
         Assert.Equal("Fixed text", result.Text);
+    }
+
+    // ---------------- Thinking ----------------
+
+    private static JsonElement? GeminiThinking(RecordedRequest request)
+    {
+        using var body = JsonDocument.Parse(request.Body);
+        return body.RootElement.TryGetProperty("generationConfig", out var config)
+            ? config.GetProperty("thinkingConfig").Clone()
+            : null;
+    }
+
+    [Theory]
+    [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.Low), """{"thinkingLevel":"low"}""")]
+    [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.High), """{"thinkingLevel":"high"}""")]
+    [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.Off), """{"thinkingLevel":"minimal"}""")]
+    [InlineData("gemini-2.5-flash", nameof(ThinkingLevel.Off), """{"thinkingBudget":0}""")]
+    [InlineData("models/gemini-2.5-pro", nameof(ThinkingLevel.Medium), """{"thinkingBudget":8192}""")]
+    public async Task Gemini_thinking_levels_become_thinking_config(string model, string level, string expected)
+    {
+        var thinking = Enum.Parse<ThinkingLevel>(level);
+        var stub = new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, GeminiOk));
+        var router = new ProviderRouter(BothKeys(), stub);
+
+        await router.ProcessAsync(Request(ProviderIds.Gemini, model, thinking), Providers(ProviderIds.Gemini), CancellationToken.None);
+
+        Assert.Equal(expected, GeminiThinking(Assert.Single(stub.Requests))!.Value.GetRawText());
+    }
+
+    [Fact]
+    public async Task Gemini_default_sends_no_thinking_config()
+    {
+        var stub = new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, GeminiOk));
+        var router = new ProviderRouter(BothKeys(), stub);
+
+        await router.ProcessAsync(Request(ProviderIds.Gemini, "gemini-3.8-flash"), Providers(ProviderIds.Gemini), CancellationToken.None);
+
+        Assert.Null(GeminiThinking(Assert.Single(stub.Requests)));
+    }
+
+    [Fact]
+    public async Task Gemini_retries_once_without_a_refused_thinking_level_and_remembers_it()
+    {
+        var stub = new StubHandler(request => request.Content!.ReadAsStringAsync().GetAwaiter().GetResult().Contains("thinkingConfig")
+            ? StubHandler.Json(HttpStatusCode.BadRequest,
+                """{"error":{"code":400,"message":"Thinking level minimal is not supported for this model.","status":"INVALID_ARGUMENT"}}""")
+            : StubHandler.Json(HttpStatusCode.OK, GeminiOk));
+        var router = new ProviderRouter(BothKeys(), stub);
+        var request = Request(ProviderIds.Gemini, "gemini-4-pro", ThinkingLevel.Off);
+
+        var first = await router.ProcessAsync(request, Providers(ProviderIds.Gemini), CancellationToken.None);
+        var second = await router.ProcessAsync(request, Providers(ProviderIds.Gemini), CancellationToken.None);
+
+        Assert.True(first.IsSuccess);
+        Assert.True(second.IsSuccess);
+        Assert.Equal([true, false, false], stub.Requests.Select(r => GeminiThinking(r) is not null));
+    }
+
+    /// <param name="respond">The answer to a request body, or null for a success.</param>
+    private static (AnthropicProvider Provider, StubHandler Stub) Claude(Func<string, HttpResponseMessage?>? respond = null)
+    {
+        var stub = new StubHandler(request =>
+            respond?.Invoke(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult()) ?? StubHandler.Json(HttpStatusCode.OK, AnthropicOk));
+        return (new AnthropicProvider(new HttpClient(stub), maxRetries: 0), stub);
+    }
+
+    private static (string? Thinking, string? Effort) ThinkingOf(RecordedRequest request)
+    {
+        using var body = JsonDocument.Parse(request.Body);
+        var root = body.RootElement;
+        string? thinking = root.TryGetProperty("thinking", out var t) ? t.GetProperty("type").GetString() : null;
+        string? effort = root.TryGetProperty("output_config", out var o) && o.TryGetProperty("effort", out var e) ? e.GetString() : null;
+        return (thinking, effort);
+    }
+
+    [Theory]
+    [InlineData(nameof(ThinkingLevel.Low), "low")]
+    [InlineData(nameof(ThinkingLevel.Medium), "medium")]
+    [InlineData(nameof(ThinkingLevel.High), "high")]
+    public async Task Claude_thinking_levels_send_adaptive_thinking_with_that_effort(string level, string effort)
+    {
+        var thinking = Enum.Parse<ThinkingLevel>(level);
+        var (provider, stub) = Claude();
+
+        var result = await provider.ProcessAsync("system", "user", "claude-opus-5-5", thinking, AnthropicKey, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Failure.ToString());
+        Assert.Equal(("adaptive", effort), ThinkingOf(Assert.Single(stub.Requests)));
+    }
+
+    [Fact]
+    public async Task Claude_thinking_off_sends_disabled_where_the_model_takes_it()
+    {
+        var (provider, stub) = Claude();
+
+        await provider.ProcessAsync("system", "user", "claude-haiku-5-5", ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+
+        Assert.Equal(("disabled", "low"), ThinkingOf(Assert.Single(stub.Requests)));
+    }
+
+    [Fact]
+    public async Task Claude_sonnet_thinking_off_is_between_tools()
+    {
+        var (provider, stub) = Claude();
+
+        await provider.ProcessAsync("system", "user", "claude-sonnet-5-5", ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+
+        Assert.Equal(("between_tools", "low"), ThinkingOf(Assert.Single(stub.Requests)));
+    }
+
+    [Theory]
+    [InlineData("claude-opus-5-5")]
+    [InlineData("claude-fable-5-2")]
+    public async Task Claude_thinking_off_on_models_that_refuse_disabled_is_one_low_effort_request(string model)
+    {
+        var (provider, stub) = Claude();
+
+        var result = await provider.ProcessAsync("system", "user", model, ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Failure.ToString());
+        Assert.Equal((null, "low"), ThinkingOf(Assert.Single(stub.Requests)));
+    }
+
+    [Fact]
+    public async Task Claude_haiku_5_5_requests_carry_no_fallback_and_no_beta()
+    {
+        var (provider, stub) = Claude();
+
+        await provider.ProcessAsync("system", "user", "claude-haiku-5-5", ThinkingLevel.Default, AnthropicKey, CancellationToken.None);
+
+        var request = Assert.Single(stub.Requests);
+        Assert.DoesNotContain("fallbacks", request.Body, StringComparison.Ordinal);
+        Assert.False(request.Headers.TryGetValue("anthropic-beta", out var beta) && beta.Contains("server-side-fallback", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Claude_thinking_off_falls_back_to_low_effort_when_refused_and_remembers_it()
+    {
+        const string refused = """{"type":"error","error":{"type":"invalid_request_error","message":"thinking.type.disabled is not supported for this model"}}""";
+        var (provider, stub) = Claude(body => body.Contains("\"disabled\"") ? StubHandler.Json(HttpStatusCode.BadRequest, refused) : null);
+
+        var first = await provider.ProcessAsync("system", "user", "claude-opus-5", ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+        var second = await provider.ProcessAsync("system", "user", "claude-opus-5", ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+
+        Assert.True(first.IsSuccess, first.Failure.ToString());
+        Assert.True(second.IsSuccess);
+        Assert.Equal([("disabled", "low"), (null, "low"), (null, "low")], stub.Requests.Select(ThinkingOf));
+    }
+
+    [Fact]
+    public async Task Claude_thinking_off_ends_with_the_plain_request()
+    {
+        const string refused = """{"type":"error","error":{"type":"invalid_request_error","message":"effort is not supported for this model"}}""";
+        var (provider, stub) = Claude(body => body.Contains("output_config") ? StubHandler.Json(HttpStatusCode.BadRequest, refused) : null);
+
+        var result = await provider.ProcessAsync("system", "user", "claude-opus-5", ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Failure.ToString());
+        Assert.Equal([("disabled", "low"), (null, "low"), (null, null)], stub.Requests.Select(ThinkingOf));
+    }
+
+    [Fact]
+    public async Task Claude_errors_that_are_not_about_thinking_are_not_retried()
+    {
+        const string other = """{"type":"error","error":{"type":"invalid_request_error","message":"messages: text content blocks must be non-empty"}}""";
+        var (provider, stub) = Claude(_ => StubHandler.Json(HttpStatusCode.BadRequest, other));
+
+        var result = await provider.ProcessAsync("system", "user", "claude-opus-5-5", ThinkingLevel.Off, AnthropicKey, CancellationToken.None);
+
+        Assert.Equal(LlmFailure.BadRequest, result.Failure);
+        Assert.Single(stub.Requests);
+    }
+
+    // ---------------- Context limits ----------------
+
+    [Theory]
+    [InlineData(ProviderIds.Anthropic, "claude-opus-5-5", 1_000_000, null, AnthropicProvider.MaxOutputTokens)]
+    [InlineData(ProviderIds.Anthropic, "claude-haiku-4-5", 200_000, null, AnthropicProvider.MaxOutputTokens)]
+    [InlineData(ProviderIds.ClaudeCli, "claude-haiku-5-5", 1_000_000, null, ClaudeCliProvider.MaxOutputTokens)]
+    [InlineData(ProviderIds.ClaudeCli, "", 200_000, null, ClaudeCliProvider.MaxOutputTokens)]
+    [InlineData(ProviderIds.Gemini, "gemini-3.8-flash", GeminiProvider.ContextTokens, null, null)]
+    [InlineData(ProviderIds.AntigravityCli, "", null, AntigravityCliProvider.MaxPromptLength - 2, null)] // the quotes around the prompt
+    public async Task Api_and_cli_limits_are_known_without_asking(string provider, string model, int? tokens, int? characters, int? output)
+    {
+        var stub = new StubHandler(_ => throw new InvalidOperationException("no request expected"));
+        var router = new ProviderRouter(BothKeys(), stub);
+
+        var limit = await router.GetContextLimitAsync(Request(provider, model), Providers(provider), CancellationToken.None);
+
+        Assert.Equal((tokens, characters, output), (limit!.Tokens, limit.Characters, limit.MaxOutputTokens));
+        Assert.Empty(stub.Requests);
     }
 }

@@ -1,247 +1,647 @@
 <Window x:Class="CopyFixPaste.SettingsWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="CopyFixPaste settings" Height="760" Width="560" MinWidth="460" MinHeight="400"
-        WindowStartupLocation="CenterScreen"
+        xmlns:local="clr-namespace:CopyFixPaste"
+        xmlns:config="clr-namespace:CopyFixPaste.Configuration"
+        Title="CopyFixPaste settings" Width="760" Height="540" MinWidth="680" MinHeight="480"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12"
         Icon="/CopyFixPaste;component/app.ico">
     <Window.Resources>
-        <Style x:Key="Section" TargetType="TextBlock">
-            <Setter Property="FontWeight" Value="Bold"/>
-            <Setter Property="FontSize" Value="16"/>
-            <Setter Property="Margin" Value="0,14,0,6"/>
-        </Style>
-        <Style x:Key="Hint" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#555555"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Margin" Value="4,0,0,8"/>
-        </Style>
-        <Style x:Key="Warn" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
-            <Setter Property="Foreground" Value="#9A6700"/>
-        </Style>
-        <!-- A read-only box that records the next key combination while it has the focus. -->
-        <Style x:Key="Recorder" TargetType="TextBox">
-            <Setter Property="IsReadOnly" Value="True"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Background" Value="#F0F0F0"/>
-            <Setter Property="Padding" Value="3"/>
-            <Setter Property="ToolTip" Value="Click and press a key combination. Backspace or Delete clears it; Esc keeps the old one."/>
-            <EventSetter Event="PreviewKeyDown" Handler="Recorder_PreviewKeyDown"/>
-            <EventSetter Event="GotFocus" Handler="Recorder_GotFocus"/>
-            <EventSetter Event="LostFocus" Handler="Recorder_LostFocus"/>
-            <Style.Triggers>
-                <Trigger Property="IsKeyboardFocused" Value="True">
-                    <Setter Property="Background" Value="#FFF0C8"/>
-                </Trigger>
-            </Style.Triggers>
-        </Style>
-        <!-- Sits to the right of a recorder; its Tag is bound to that recorder. -->
-        <Style x:Key="ClearShortcut" TargetType="Button">
-            <Setter Property="DockPanel.Dock" Value="Right"/>
-            <Setter Property="Content" Value="Clear"/>
-            <Setter Property="Margin" Value="6,0,0,0"/>
-            <Setter Property="Padding" Value="8,2"/>
-            <EventSetter Event="Click" Handler="ClearShortcut_Click"/>
-        </Style>
-        <Style x:Key="Prompt" TargetType="TextBox">
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="AcceptsReturn" Value="True"/>
-            <Setter Property="Height" Value="60"/>
-            <Setter Property="Margin" Value="0,0,0,10"/>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/CopyFixPaste;component/UI/Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Clear button to the right of a recorder; its Tag is the recorder. -->
+            <Style x:Key="ClearShortcut" TargetType="Button" BasedOn="{StaticResource IconButton}">
+                <Setter Property="DockPanel.Dock" Value="Right"/>
+                <Setter Property="Content" Value="&#xE894;"/>
+                <Setter Property="Margin" Value="4,0,0,0"/>
+                <Setter Property="local:Help.Key" Value="Shortcuts.Clear"/>
+                <Setter Property="AutomationProperties.Name" Value="Clear shortcut"/>
+                <EventSetter Event="Click" Handler="ClearShortcut_Click"/>
+            </Style>
+            <!-- The recorder comes before its Clear button in the Tab order; its DockPanel has TabNavigation="Local". -->
+            <Style x:Key="ShortcutRecorder" TargetType="TextBox" BasedOn="{StaticResource Recorder}">
+                <Setter Property="KeyboardNavigation.TabIndex" Value="0"/>
+                <EventSetter Event="PreviewKeyDown" Handler="Recorder_PreviewKeyDown"/>
+                <EventSetter Event="GotKeyboardFocus" Handler="Recorder_GotFocus"/>
+                <EventSetter Event="LostKeyboardFocus" Handler="Recorder_LostFocus"/>
+            </Style>
+            <Style x:Key="Column" TargetType="local:SettingRow" BasedOn="{StaticResource {x:Type local:SettingRow}}">
+                <Setter Property="LabelOnTop" Value="True"/>
+            </Style>
+        </ResourceDictionary>
     </Window.Resources>
 
-    <DockPanel>
-        <Border DockPanel.Dock="Bottom" BorderBrush="#DDDDDD" BorderThickness="0,1,0,0" Padding="16,10">
+    <Window.CommandBindings>
+        <CommandBinding Command="ApplicationCommands.Save" Executed="Save_Executed"/>
+    </Window.CommandBindings>
+    <Window.InputBindings>
+        <KeyBinding Key="S" Modifiers="Control" Command="ApplicationCommands.Save"/>
+    </Window.InputBindings>
+
+    <!-- Tab order: the info bar, the page, then Save and Cancel (the bottom bar is declared first for the docking). -->
+    <DockPanel Background="{StaticResource WindowBackground}" KeyboardNavigation.TabNavigation="Local">
+        <!-- Bottom bar: status, Save, Cancel -->
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Separator}"
+                BorderThickness="0,1,0,0" Padding="16,10">
             <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="_Save" Padding="14,5" MinWidth="90" Click="SaveButton_Click"/>
-                    <Button Content="Cancel" Padding="14,5" MinWidth="90" Margin="8,0,0,0" IsCancel="True" Click="CancelButton_Click"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                            KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2">
+                    <Button x:Name="btnSave" Content="_Save" Style="{StaticResource AccentButton}" MinWidth="88"
+                            local:Help.Key="Window.Save" Click="SaveButton_Click"/>
+                    <Button Content="Cancel" MinWidth="88" Margin="8,0,0,0" IsCancel="True" local:Help.Key="Window.Cancel"
+                            Click="CancelButton_Click"/>
                 </StackPanel>
-                <TextBlock x:Name="txtStatus" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#B00020" Margin="0,0,12,0"/>
+                <TextBlock x:Name="txtStatus" VerticalAlignment="Center" TextWrapping="Wrap" MaxHeight="48"
+                           TextTrimming="CharacterEllipsis" Foreground="{StaticResource ErrorText}" Margin="0,0,12,0"/>
             </DockPanel>
         </Border>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="20,6,20,16">
-            <StackPanel>
-                <!-- Shortcuts -->
-                <TextBlock Text="Shortcuts" Style="{StaticResource Section}"/>
+        <!-- Info bar: what a migration or an import changed -->
+        <Border x:Name="infoBar" DockPanel.Dock="Top" Background="{StaticResource InfoBarBackground}" Padding="16,6"
+                BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+            <DockPanel KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
+                <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE946;" Foreground="{StaticResource Accent}" Margin="0,0,8,0"/>
+                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE711;" Width="24" Height="24" MinHeight="0"
+                        Background="Transparent" BorderThickness="0" AutomationProperties.Name="Close the info bar"
+                        local:Help.Key="Window.InfoBarClose" Click="CloseInfoBar_Click"/>
+                <!-- Checked while the popup is open. Not clickable then, so the click that closes the popup (outside it) doesn't
+                     open it again. -->
+                <ToggleButton x:Name="btnShowChanges" DockPanel.Dock="Right" Content="Show changes"
+                              IsChecked="{Binding IsOpen, ElementName=changesPopup, Mode=TwoWay}"
+                              Foreground="{StaticResource AccentPressed}" Margin="12,0" KeyboardNavigation.TabIndex="0" local:Help.Key="Window.ShowChanges">
+                    <ToggleButton.Style>
+                        <Style TargetType="ToggleButton" BasedOn="{StaticResource LinkButton}">
+                            <Style.Triggers>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter Property="IsHitTestVisible" Value="False"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ToggleButton.Style>
+                </ToggleButton>
+                <Popup x:Name="changesPopup" PlacementTarget="{Binding ElementName=btnShowChanges}" Placement="Bottom"
+                       StaysOpen="False" AllowsTransparency="True">
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource ControlBorder}" BorderThickness="1"
+                            CornerRadius="{StaticResource Corner}" Padding="12,8" Margin="0,4,8,8" MaxWidth="460">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.18"/>
+                        </Border.Effect>
+                        <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="lstChanges">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                </Popup>
+                <TextBlock x:Name="txtInfoBar" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Border>
 
-                <Label Content="Rewrite selection (copies the selected text and pastes the result over it):" Padding="0,4"/>
-                <DockPanel Margin="0,0,0,2">
-                    <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtSelectionHotkey}"/>
-                    <TextBox x:Name="txtSelectionHotkey" Style="{StaticResource Recorder}"/>
+        <TabControl x:Name="tabs" Style="{StaticResource NavTabs}" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="1">
+            <!-- ================= Modes ================= -->
+            <TabItem x:Name="tabModes" Header="Modes" Tag="&#xE8FD;" local:Help.Key="Tabs.Modes">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="168"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <DockPanel KeyboardNavigation.TabNavigation="Local">
+                        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button x:Name="btnAddMode" Style="{StaticResource IconButton}" Content="&#xE710;" AutomationProperties.Name="Add mode"
+                                    local:Help.Key="Modes.Add" Click="AddMode_Click"/>
+                            <Button x:Name="btnDuplicateMode" Style="{StaticResource IconButton}" Content="&#xE8C8;" Margin="4,0,0,0"
+                                    AutomationProperties.Name="Duplicate mode" local:Help.Key="Modes.Duplicate" Click="DuplicateMode_Click"/>
+                            <Button x:Name="btnDeleteMode" Style="{StaticResource IconButton}" Content="&#xE74D;" Margin="4,0,0,0"
+                                    AutomationProperties.Name="Delete mode" local:Help.Key="Modes.Delete" Click="DeleteMode_Click"/>
+                            <Button x:Name="btnModeUp" Style="{StaticResource IconButton}" Content="&#xE70E;" Margin="16,0,0,0"
+                                    AutomationProperties.Name="Move mode up" local:Help.Key="Modes.MoveUp" Click="MoveModeUp_Click"/>
+                            <Button x:Name="btnModeDown" Style="{StaticResource IconButton}" Content="&#xE70D;" Margin="4,0,0,0"
+                                    AutomationProperties.Name="Move mode down" local:Help.Key="Modes.MoveDown" Click="MoveModeDown_Click"/>
+                        </StackPanel>
+                        <ListBox x:Name="lstModes" Style="{StaticResource FlatList}" local:Help.Key="Modes.List"
+                                 AutomationProperties.Name="Modes" KeyboardNavigation.TabIndex="0"
+                                 SelectionChanged="Modes_SelectionChanged" AllowDrop="True"
+                                 PreviewMouseLeftButtonDown="Modes_PreviewMouseDown" PreviewMouseMove="Modes_PreviewMouseMove"
+                                 Drop="Modes_Drop" PreviewKeyDown="Modes_PreviewKeyDown">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource Glyph}" Text="&#xE735;" FontSize="11"
+                                                   Foreground="{StaticResource Accent}" Visibility="{Binding DefaultVisibility}"
+                                                   ToolTip="Default mode"/>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+
+                    <Grid Grid.Column="2" x:Name="modeEditor">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*" MinHeight="72"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <local:SettingRow Grid.ColumnSpan="3" Style="{StaticResource Column}" Label="Name" local:Help.Key="Modes[*].Name">
+                            <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                <CheckBox x:Name="chkDefaultMode" DockPanel.Dock="Right" Content="Default mode" Margin="12,0,0,0"
+                                          local:Help.Key="Modes.IsDefault" Checked="DefaultMode_Checked"/>
+                                <TextBox x:Name="txtModeName" MaxLength="60" KeyboardNavigation.TabIndex="0" TextChanged="ModeName_TextChanged"/>
+                            </DockPanel>
+                        </local:SettingRow>
+
+                        <local:SettingRow Grid.Row="1" Grid.ColumnSpan="3" Style="{StaticResource Column}" local:Help.Key="Modes[*].Prompt"
+                                          VerticalContentAlignment="Stretch">
+                            <local:SettingRow.Label>Prompt</local:SettingRow.Label>
+                            <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                <Button x:Name="btnRestorePrompt" DockPanel.Dock="Top" HorizontalAlignment="Right" Margin="0,-19,0,4"
+                                        Style="{StaticResource LinkButton}" Content="Restore default prompt"
+                                        local:Help.Key="Modes.RestorePrompt" Click="RestorePrompt_Click"/>
+                                <TextBox x:Name="txtModePrompt" Style="{StaticResource MultiLine}" MinHeight="56" KeyboardNavigation.TabIndex="0"
+                                         TextChanged="ModePrompt_TextChanged"/>
+                            </DockPanel>
+                        </local:SettingRow>
+
+                        <Grid Grid.Row="2" Grid.ColumnSpan="3">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <local:SettingRow Style="{StaticResource Column}" Label="Provider" local:Help.Key="Modes[*].Provider">
+                                <ComboBox x:Name="cmbModeProvider" SelectionChanged="ModeProvider_Changed"/>
+                            </local:SettingRow>
+                            <local:SettingRow Grid.Column="2" Style="{StaticResource Column}" Label="Model" local:Help.Key="Modes[*].Model">
+                                <ComboBox x:Name="cmbModeModel" IsEditable="True" IsTextSearchEnabled="False"
+                                          DropDownOpened="ModeModel_DropDownOpened"/>
+                            </local:SettingRow>
+                            <local:SettingRow Grid.Row="1" Style="{StaticResource Column}" Label="Thinking" local:Help.Key="Modes[*].Thinking">
+                                <ComboBox x:Name="cmbModeThinking" SelectionChanged="ModeThinking_Changed"/>
+                            </local:SettingRow>
+                            <local:SettingRow Grid.Row="1" Grid.Column="2" Style="{StaticResource Column}" Label="Expected result length"
+                                              local:Help.Key="Modes[*].ExpectedLength">
+                                <ComboBox x:Name="cmbModeLength" SelectionChanged="ModeLength_Changed"/>
+                            </local:SettingRow>
+                            <local:SettingRow Grid.Row="2" Style="{StaticResource Column}" Label="Selection shortcut" Margin="0"
+                                              local:Help.Key="Modes[*].SelectionShortcut">
+                                <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                    <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtModeSelection}"/>
+                                    <TextBox x:Name="txtModeSelection" Style="{StaticResource ShortcutRecorder}"/>
+                                </DockPanel>
+                            </local:SettingRow>
+                            <local:SettingRow Grid.Row="2" Grid.Column="2" Style="{StaticResource Column}" Label="Clipboard shortcut" Margin="0"
+                                              local:Help.Key="Modes[*].ClipboardShortcut">
+                                <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                    <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtModeClipboard}"/>
+                                    <TextBox x:Name="txtModeClipboard" Style="{StaticResource ShortcutRecorder}"/>
+                                </DockPanel>
+                            </local:SettingRow>
+                            <!-- One line each: the full warning is in the tooltip and in the Shortcuts overview. -->
+                            <TextBlock x:Name="warnModeSelection" Grid.Row="3" Style="{StaticResource WarnCompact}" Margin="0,4,0,0"/>
+                            <TextBlock x:Name="warnModeClipboard" Grid.Row="3" Grid.Column="2" Style="{StaticResource WarnCompact}" Margin="0,4,0,0"/>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <!-- ================= Shortcuts ================= -->
+            <TabItem x:Name="tabShortcuts" Header="Shortcuts" Tag="&#xE765;" local:Help.Key="Tabs.Shortcuts">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top">
+                        <local:SettingRow Label="Rewrite selection" local:Help.Key="Shortcuts.RewriteSelection">
+                            <StackPanel>
+                                <DockPanel HorizontalAlignment="Left" Width="260" KeyboardNavigation.TabNavigation="Local">
+                                    <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtSelectionHotkey}"/>
+                                    <TextBox x:Name="txtSelectionHotkey" Style="{StaticResource ShortcutRecorder}"/>
+                                </DockPanel>
+                                <TextBlock x:Name="warnSelectionHotkey" Style="{StaticResource Warn}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </local:SettingRow>
+                        <local:SettingRow Label="Rewrite clipboard" local:Help.Key="Shortcuts.RewriteClipboard">
+                            <StackPanel>
+                                <DockPanel HorizontalAlignment="Left" Width="260" KeyboardNavigation.TabNavigation="Local">
+                                    <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtClipboardHotkey}"/>
+                                    <TextBox x:Name="txtClipboardHotkey" Style="{StaticResource ShortcutRecorder}"/>
+                                </DockPanel>
+                                <TextBlock x:Name="warnClipboardHotkey" Style="{StaticResource Warn}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </local:SettingRow>
+                        <!-- The label is the wording the migration notices use. -->
+                        <local:SettingRow Label="{x:Static config:ShortcutTexts.MainBehaviorLabel}" LabelOnTop="True" local:Help.Key="Shortcuts.MainShortcutBehavior">
+                            <WrapPanel>
+                                <RadioButton x:Name="rdoUseDefaultMode" Content="Use the default mode" GroupName="MainBehavior" Margin="0,0,20,0"
+                                             Checked="MainBehavior_Changed"/>
+                                <RadioButton x:Name="rdoAskWithPopup" Content="Ask with the popup" GroupName="MainBehavior"
+                                             Checked="MainBehavior_Changed"/>
+                            </WrapPanel>
+                        </local:SettingRow>
+                        <local:SettingRow Label="Default mode" local:Help.Key="Shortcuts.DefaultModeId">
+                            <ComboBox x:Name="cmbDefaultMode" Width="260" HorizontalAlignment="Left" SelectionChanged="DefaultModeCombo_Changed"/>
+                        </local:SettingRow>
+                        <local:SettingRow local:Help.Key="Shortcuts.WarnAboutConflicts">
+                            <CheckBox x:Name="chkWarnConflicts" Content="Warn about shortcut conflicts" Checked="WarnConflicts_Changed"
+                                      Unchecked="WarnConflicts_Changed"/>
+                        </local:SettingRow>
+                        <TextBlock Style="{StaticResource Caption}" Text="All shortcuts" Margin="0,8,0,6" local:Help.Key="Shortcuts.Overview"/>
+                    </StackPanel>
+
+                    <Border BorderBrush="{StaticResource ControlBorder}" BorderThickness="1" CornerRadius="{StaticResource Corner}">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Background="{StaticResource WindowBackground}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="1.3*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Keys" Margin="10,4" Foreground="{StaticResource SubtleText}"/>
+                                <TextBlock Grid.Column="1" Text="Runs" Margin="0,4" Foreground="{StaticResource SubtleText}"/>
+                                <TextBlock Grid.Column="2" Text="Status" Margin="0,4" Foreground="{StaticResource SubtleText}"/>
+                            </Grid>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="lstOverview">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,1">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="140"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="1.3*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Keys}" Margin="10,3" FontWeight="SemiBold"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding Runs}" Margin="0,3,8,3" TextTrimming="CharacterEllipsis"/>
+                                                <DockPanel Grid.Column="2" Background="Transparent" ToolTip="{Binding Details}"
+                                                           ToolTipService.InitialShowDelay="200" ToolTipService.ShowDuration="60000">
+                                                    <TextBlock Style="{StaticResource Glyph}" FontSize="12" Text="{Binding Glyph}"
+                                                               Foreground="{Binding Brush}" Margin="0,0,6,0"/>
+                                                    <TextBlock Text="{Binding Summary}" Foreground="{Binding Brush}" Margin="0,3,8,3"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </DockPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
                 </DockPanel>
-                <TextBlock x:Name="warnSelectionHotkey" Style="{StaticResource Warn}"/>
+            </TabItem>
 
-                <Label Content="Rewrite copied text (uses the clipboard text; sends no keystrokes):" Padding="0,4"/>
-                <DockPanel Margin="0,0,0,2">
-                    <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtClipboardHotkey}"/>
-                    <TextBox x:Name="txtClipboardHotkey" Style="{StaticResource Recorder}"/>
+            <!-- ================= Providers ================= -->
+            <TabItem x:Name="tabProviders" Header="Providers" Tag="&#xE753;" local:Help.Key="Tabs.Providers">
+                <DockPanel>
+                    <local:SettingRow DockPanel.Dock="Top" Label="Default provider" LabelWidth="120" Margin="0,0,0,12"
+                                      local:Help.Key="Providers.Default">
+                        <ComboBox x:Name="cmbProvider" Width="260" HorizontalAlignment="Left" SelectionChanged="DefaultProvider_Changed"/>
+                    </local:SettingRow>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="168"/>
+                            <ColumnDefinition Width="16"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <ListBox x:Name="lstProviders" Style="{StaticResource FlatList}" local:Help.Key="Providers.List"
+                                 SelectionChanged="ProviderList_Changed">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel>
+                                        <Ellipse x:Name="Dot" DockPanel.Dock="Right" Width="6" Height="6" Margin="6,0,0,0" Fill="{StaticResource Accent}"
+                                                 VerticalAlignment="Center" Visibility="Collapsed"
+                                                 ToolTip="Changed settings of this provider are highlighted."/>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" FontSize="10" Foreground="{StaticResource SubtleText}"
+                                                   VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding HasNotice}" Value="True">
+                                            <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <!-- Tab order: the provider's fields, then Check connection, which is docked first. -->
+                        <DockPanel Grid.Column="2" KeyboardNavigation.TabNavigation="Local">
+                            <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                <Button x:Name="btnCheck" Content="Check connection" HorizontalAlignment="Left" KeyboardNavigation.TabIndex="1"
+                                        local:Help.Key="Providers.Check" Click="CheckConnection_Click"/>
+                                <TextBlock x:Name="txtCheckResult" Margin="0,6,0,0" TextWrapping="Wrap" MaxHeight="64" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+
+                            <Grid KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
+                                <StackPanel x:Name="pnlAnthropic">
+                                    <local:SettingRow Style="{StaticResource Column}" Label="API key" local:Help.Key="Providers.ClaudeApi.Key">
+                                        <StackPanel>
+                                            <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                                <Button x:Name="btnRemoveAnthropicKey" DockPanel.Dock="Right" Content="Remove" Margin="6,0,0,0"
+                                                        local:Help.Key="Providers.RemoveKey" Click="RemoveAnthropicKey_Click"/>
+                                                <PasswordBox x:Name="pwdAnthropic" KeyboardNavigation.TabIndex="0"/>
+                                            </DockPanel>
+                                            <TextBlock x:Name="lblAnthropicKey" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </local:SettingRow>
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Model" local:Help.Key="Providers.ClaudeApi.Model">
+                                        <ComboBox x:Name="cmbAnthropicModel" IsEditable="True" IsTextSearchEnabled="False"/>
+                                    </local:SettingRow>
+                                </StackPanel>
+
+                                <StackPanel x:Name="pnlGemini">
+                                    <local:SettingRow Style="{StaticResource Column}" Label="API key" local:Help.Key="Providers.Gemini.Key">
+                                        <StackPanel>
+                                            <DockPanel KeyboardNavigation.TabNavigation="Local">
+                                                <Button x:Name="btnRemoveGeminiKey" DockPanel.Dock="Right" Content="Remove" Margin="6,0,0,0"
+                                                        local:Help.Key="Providers.RemoveKey" Click="RemoveGeminiKey_Click"/>
+                                                <PasswordBox x:Name="pwdGemini" KeyboardNavigation.TabIndex="0"/>
+                                            </DockPanel>
+                                            <TextBlock x:Name="lblGeminiKey" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </local:SettingRow>
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Model" local:Help.Key="Providers.Gemini.Model">
+                                        <ComboBox x:Name="cmbGeminiModel" IsEditable="True" IsTextSearchEnabled="False"/>
+                                    </local:SettingRow>
+                                </StackPanel>
+
+                                <StackPanel x:Name="pnlLocal">
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Server URL" local:Help.Key="Providers.Local.Url">
+                                        <TextBox x:Name="txtLocalUrl"/>
+                                    </local:SettingRow>
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Preferred model (optional)"
+                                                      local:Help.Key="Providers.Local.Model">
+                                        <ComboBox x:Name="cmbLocalModel" IsEditable="True" IsTextSearchEnabled="False"
+                                                  DropDownOpened="LocalModel_DropDownOpened"/>
+                                    </local:SettingRow>
+                                </StackPanel>
+
+                                <StackPanel x:Name="pnlCli">
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Executable (empty: search for it)"
+                                                      local:Help.Key="Providers.ClaudeCli.Path">
+                                        <TextBox x:Name="txtCliPath"/>
+                                    </local:SettingRow>
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Model (empty: the CLI's default)"
+                                                      local:Help.Key="Providers.ClaudeCli.Model">
+                                        <ComboBox x:Name="cmbCliModel" IsEditable="True" IsTextSearchEnabled="False"/>
+                                    </local:SettingRow>
+                                </StackPanel>
+
+                                <StackPanel x:Name="pnlAgy">
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Executable (empty: search for it)"
+                                                      local:Help.Key="Providers.AntigravityCli.Path">
+                                        <TextBox x:Name="txtAgyPath"/>
+                                    </local:SettingRow>
+                                    <local:SettingRow Style="{StaticResource Column}" Label="Model (empty: the CLI's default)"
+                                                      local:Help.Key="Providers.AntigravityCli.Model">
+                                        <TextBox x:Name="txtAgyModel"/>
+                                    </local:SettingRow>
+                                </StackPanel>
+                            </Grid>
+                        </DockPanel>
+                    </Grid>
                 </DockPanel>
-                <TextBlock x:Name="warnClipboardHotkey" Style="{StaticResource Warn}"/>
+            </TabItem>
 
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="A global shortcut overrides the same keys in every app, so check your editor's shortcuts first (VS Code: Ctrl+K Ctrl+S). Rewrite copied text is also in the tray menu. Rewrite selection needs a shortcut."/>
+            <!-- ================= Capture & clipboard ================= -->
+            <TabItem x:Name="tabCapture" Header="Capture &amp; clipboard" Tag="&#xE77F;" local:Help.Key="Tabs.Capture">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="24"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                <Label Content="Level selection:" Padding="0,4"/>
-                <ComboBox x:Name="cmbSelectionMode" Margin="0,0,0,4" SelectionChanged="SelectionMode_Changed"/>
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Top">
+                            <TextBlock Style="{StaticResource Caption}" Text="Rewrite selection"/>
+                            <local:SettingRow Style="{StaticResource Column}" Label="Keystrokes" local:Help.Key="Capture.CopyKeystroke">
+                                <ComboBox x:Name="cmbCopyKeystroke"/>
+                            </local:SettingRow>
+                            <local:SettingRow local:Help.Key="Capture.PasteResult">
+                                <CheckBox x:Name="chkPasteResult" Content="Paste the result over the selection"/>
+                            </local:SettingRow>
+                            <local:SettingRow local:Help.Key="Capture.ConfirmBeforeSending">
+                                <CheckBox x:Name="chkConfirm" Content="Confirm the text and provider before sending"/>
+                            </local:SettingRow>
+                            <local:SettingRow Label="Ask above" LabelWidth="72" local:Help.Key="Capture.CharacterLimit">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBox x:Name="txtThreshold" Width="64" HorizontalContentAlignment="Right"/>
+                                    <TextBlock Text="characters" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </local:SettingRow>
+                        </StackPanel>
+                        <local:SettingRow Style="{StaticResource Column}" Label="Never send keystrokes to these apps" Margin="0"
+                                          VerticalContentAlignment="Stretch" local:Help.Key="Capture.NoKeystrokeApps">
+                            <TextBox x:Name="txtNoCopyApps" Style="{StaticResource MultiLine}" TextWrapping="NoWrap"
+                                     HorizontalScrollBarVisibility="Auto" MinHeight="56"/>
+                        </local:SettingRow>
+                    </DockPanel>
 
-                <Label Content="Default level (used by the two main shortcuts; not used with the popup):" Padding="0,4"/>
-                <ComboBox x:Name="cmbDefaultLevel" Margin="0,0,0,8"/>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Style="{StaticResource Caption}" Text="Clipboard"/>
+                        <local:SettingRow local:Help.Key="Clipboard.KeepHistory">
+                            <CheckBox x:Name="chkKeepHistory" Content="Keep the rewritten text in the clipboard history"/>
+                        </local:SettingRow>
 
-                <GroupBox x:Name="grpLevelHotkeys" Header="Level shortcuts (per-level mode only; each runs Rewrite selection with that level)" Margin="0,0,0,8">
-                    <StackPanel Margin="5">
-                        <Label Content="Level A:" Padding="0,2"/>
-                        <DockPanel>
-                            <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtHotkeyA}"/>
-                            <TextBox x:Name="txtHotkeyA" Style="{StaticResource Recorder}"/>
-                        </DockPanel>
-                        <TextBlock x:Name="warnHotkeyA" Style="{StaticResource Warn}"/>
-                        <Label Content="Level B:" Padding="0,2"/>
-                        <DockPanel>
-                            <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtHotkeyB}"/>
-                            <TextBox x:Name="txtHotkeyB" Style="{StaticResource Recorder}"/>
-                        </DockPanel>
-                        <TextBlock x:Name="warnHotkeyB" Style="{StaticResource Warn}"/>
-                        <Label Content="Level C:" Padding="0,2"/>
-                        <DockPanel>
-                            <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtHotkeyC}"/>
-                            <TextBox x:Name="txtHotkeyC" Style="{StaticResource Recorder}"/>
-                        </DockPanel>
-                        <TextBlock x:Name="warnHotkeyC" Style="{StaticResource Warn}"/>
-                        <Label Content="Level D:" Padding="0,2"/>
-                        <DockPanel>
-                            <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtHotkeyD}"/>
-                            <TextBox x:Name="txtHotkeyD" Style="{StaticResource Recorder}"/>
-                        </DockPanel>
-                        <TextBlock x:Name="warnHotkeyD" Style="{StaticResource Warn}"/>
+                        <TextBlock Style="{StaticResource Caption}" Text="Windows clipboard" Margin="0,12,0,6"/>
+                        <local:SettingRow Margin="0,0,0,2" local:Help.Key="Windows.ClipboardHistory">
+                            <CheckBox x:Name="chkWindowsHistory" Content="Turn on Windows clipboard history"/>
+                        </local:SettingRow>
+                        <TextBlock x:Name="hintWindowsHistory" Style="{StaticResource Hint}" Margin="24,0,0,8">
+                            Press <Bold>Win+V</Bold> to open the clipboard history.
+                        </TextBlock>
+                        <local:SettingRow Margin="0,0,0,2" local:Help.Key="Windows.ClipboardSync">
+                            <CheckBox x:Name="chkWindowsSync" Content="Sync clipboard across your devices"/>
+                        </local:SettingRow>
+                        <TextBlock x:Name="warnWindowsClipboard" Style="{StaticResource Warn}" Margin="24,0,0,8"/>
+                        <TextBlock Margin="0,4,0,0" local:Help.Key="Windows.ClipboardSettings">
+                            <Hyperlink x:Name="lnkClipboardSettings" NavigateUri="ms-settings:clipboard" RequestNavigate="Link_RequestNavigate">Open Windows clipboard settings</Hyperlink>
+                        </TextBlock>
                     </StackPanel>
-                </GroupBox>
+                </Grid>
+            </TabItem>
 
-                <!-- Capture -->
-                <TextBlock Text="Selection capture" Style="{StaticResource Section}"/>
-                <Label Content="Keystrokes sent by Rewrite selection:" Padding="0,4"/>
-                <ComboBox x:Name="cmbCopyKeystroke" Margin="0,0,0,2"/>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Use the Insert pair for apps that give Ctrl+C or Ctrl+V another meaning. Test it in the apps you use."/>
+            <!-- ================= Statistics ================= -->
+            <TabItem x:Name="tabStatistics" Header="Statistics" Tag="&#xE9D2;" local:Help.Key="Tabs.Statistics">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" KeyboardNavigation.TabNavigation="Local">
+                        <Button x:Name="btnResetStatistics" DockPanel.Dock="Right" Content="Reset statistics…" VerticalAlignment="Top"
+                                local:Help.Key="Statistics.Reset" Click="ResetStatistics_Click"/>
+                        <StackPanel>
+                            <local:SettingRow Margin="0,0,0,2" local:Help.Key="Statistics.Enabled">
+                                <CheckBox x:Name="chkStatistics" Content="Collect statistics" KeyboardNavigation.TabIndex="0"
+                                          Checked="StatisticsView_Changed" Unchecked="StatisticsView_Changed"/>
+                            </local:SettingRow>
+                            <TextBlock Style="{StaticResource Hint}" Margin="24,0,0,0"
+                                       Text="Counts of your rewrites, words and tokens, kept only on this computer. No text is stored."/>
+                        </StackPanel>
+                    </DockPanel>
 
-                <Label Content="Never send keystrokes to these apps (process names, one per line):" Padding="0,4"/>
-                <TextBox x:Name="txtNoCopyApps" AcceptsReturn="True" TextWrapping="NoWrap" Height="80" VerticalScrollBarVisibility="Auto"/>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Terminals are listed because Ctrl+C interrupts the running program there. In these apps, copy the text yourself and use Rewrite copied text."/>
+                    <!-- Period switch, the range the tiles add up, and what the chart shows -->
+                    <DockPanel DockPanel.Dock="Top" Margin="0,14,0,10" KeyboardNavigation.TabNavigation="Local">
+                        <ComboBox x:Name="cmbChartMetric" DockPanel.Dock="Right" Width="120" local:Help.Key="Statistics.Metric"
+                                  AutomationProperties.Name="Chart shows" KeyboardNavigation.TabIndex="1"
+                                  SelectionChanged="StatisticsView_Changed"/>
+                        <StackPanel Orientation="Horizontal" local:Help.Key="Statistics.Period"
+                                    KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
+                            <RadioButton x:Name="rdoPeriodDay" Style="{StaticResource Segment}" Content="Day" GroupName="StatisticsPeriod"
+                                         IsChecked="True" Checked="StatisticsView_Changed"/>
+                            <RadioButton x:Name="rdoPeriodWeek" Style="{StaticResource Segment}" Content="Week" GroupName="StatisticsPeriod"
+                                         Checked="StatisticsView_Changed"/>
+                            <RadioButton x:Name="rdoPeriodMonth" Style="{StaticResource Segment}" Content="Month" GroupName="StatisticsPeriod"
+                                         Checked="StatisticsView_Changed"/>
+                            <RadioButton x:Name="rdoPeriodYear" Style="{StaticResource Segment}" Content="Year" GroupName="StatisticsPeriod"
+                                         Checked="StatisticsView_Changed"/>
+                            <TextBlock x:Name="txtStatisticsRange" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
 
-                <Label Content="Ask before sending more than this many characters:" Padding="0,4"/>
-                <TextBox x:Name="txtThreshold" Margin="0,0,0,8"/>
+                    <!-- Totals of the range. A value too wide for its tile is scaled down rather than cut. -->
+                    <Grid DockPanel.Dock="Top" Margin="0,0,-8,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="1.35*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource Tile}" local:Help.Key="Statistics.Rewrites">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource TileLabel}" Text="Rewrites"/>
+                                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><TextBlock x:Name="tileRewrites" Style="{StaticResource TileValue}" Text="–"/></Viewbox>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Style="{StaticResource Tile}" local:Help.Key="Statistics.InputWords">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource TileLabel}" Text="Words in"/>
+                                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><TextBlock x:Name="tileInputWords" Style="{StaticResource TileValue}" Text="–"/></Viewbox>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{StaticResource Tile}" local:Help.Key="Statistics.OutputWords">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource TileLabel}" Text="Words out"/>
+                                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><TextBlock x:Name="tileOutputWords" Style="{StaticResource TileValue}" Text="–"/></Viewbox>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="3" Style="{StaticResource Tile}" local:Help.Key="Statistics.Tokens">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource TileLabel}" Text="Tokens in / out"/>
+                                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><TextBlock x:Name="tileTokens" Style="{StaticResource TileValue}" Text="–"/></Viewbox>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="4" Style="{StaticResource Tile}" local:Help.Key="Statistics.AverageTime">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource TileLabel}" Text="Avg. time"/>
+                                <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left"><TextBlock x:Name="tileAverageTime" Style="{StaticResource TileValue}" Text="–"/></Viewbox>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
 
-                <CheckBox x:Name="chkPasteResult" Content="Paste the result over the selection" Margin="0,0,0,2"/>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="The result is always copied. It is pasted only if you haven't clicked or typed while waiting and the original window is still in front. The pasted text is plain text. Undo with Ctrl+Z in the app."/>
-
-                <CheckBox x:Name="chkConfirm" Content="Confirm the text and provider before sending" Margin="0,0,0,4"/>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="CopyFixPaste always asks when it can't verify which app copied the text."/>
-
-                <!-- Provider -->
-                <TextBlock Text="AI provider" Style="{StaticResource Section}"/>
-                <ComboBox x:Name="cmbProvider" Margin="0,0,0,8" SelectionChanged="Provider_Changed"/>
-
-                <GroupBox x:Name="grpAnthropic" Header="Claude API" Margin="0,0,0,8">
-                    <StackPanel Margin="5">
-                        <Label Content="API key (stored in Windows Credential Manager):" Padding="0,2"/>
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" x:Name="btnRemoveAnthropicKey" Content="Remove saved key" Margin="6,0,0,0" Padding="8,2" Click="RemoveAnthropicKey_Click"/>
-                            <PasswordBox x:Name="pwdAnthropic" Padding="3"/>
-                        </DockPanel>
-                        <TextBlock x:Name="lblAnthropicKey" Style="{StaticResource Hint}"/>
-                        <Label Content="Model:" Padding="0,2"/>
-                        <TextBox x:Name="txtAnthropicModel" Padding="3"/>
-                        <TextBlock x:Name="hintAnthropicModel" Style="{StaticResource Hint}"/>
-                    </StackPanel>
-                </GroupBox>
-
-                <GroupBox x:Name="grpGemini" Header="Gemini API" Margin="0,0,0,8">
-                    <StackPanel Margin="5">
-                        <Label Content="API key (stored in Windows Credential Manager):" Padding="0,2"/>
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" x:Name="btnRemoveGeminiKey" Content="Remove saved key" Margin="6,0,0,0" Padding="8,2" Click="RemoveGeminiKey_Click"/>
-                            <PasswordBox x:Name="pwdGemini" Padding="3"/>
-                        </DockPanel>
-                        <TextBlock x:Name="lblGeminiKey" Style="{StaticResource Hint}"/>
-                        <Label Content="Model:" Padding="0,2"/>
-                        <TextBox x:Name="txtGeminiModel" Padding="3"/>
-                        <TextBlock x:Name="hintGeminiModel" Style="{StaticResource Hint}"/>
-                    </StackPanel>
-                </GroupBox>
-
-                <GroupBox x:Name="grpLocal" Header="Local model" Margin="0,0,0,8">
-                    <StackPanel Margin="5">
-                        <Label Content="Server URL:" Padding="0,2"/>
-                        <TextBox x:Name="txtLocalUrl" Padding="3" Margin="0,0,0,5"/>
-                        <Label Content="Preferred model (optional):" Padding="0,2"/>
-                        <TextBox x:Name="txtLocalModel" Padding="3"/>
-                        <TextBlock Style="{StaticResource Hint}"
-                                   Text="Uses the model that is running and never loads or unloads one. The preferred model matters only when several are running."/>
-                    </StackPanel>
-                </GroupBox>
-
-                <GroupBox x:Name="grpCli" Header="Claude CLI" Margin="0,0,0,8">
-                    <StackPanel Margin="5">
-                        <Label Content="Executable (empty = search PATH, %USERPROFILE%\.local\bin, %APPDATA%\npm):" Padding="0,2"/>
-                        <TextBox x:Name="txtCliPath" Padding="3" Margin="0,0,0,5"/>
-                        <Label x:Name="lblCliModel" Padding="0,2"/>
-                        <TextBox x:Name="txtCliModel" Padding="3"/>
-                        <TextBlock Style="{StaticResource Hint}"
-                                   Text="Runs a separate 'claude -p' without tools, MCP servers, your CLAUDE.md or a saved session. It does not affect the conversation open in Claude Code."/>
-                    </StackPanel>
-                </GroupBox>
-
-                <GroupBox x:Name="grpAgy" Header="Antigravity CLI" Margin="0,0,0,8">
-                    <StackPanel Margin="5">
-                        <Label Content="Executable (empty = search PATH and %LOCALAPPDATA%\agy\bin):" Padding="0,2"/>
-                        <TextBox x:Name="txtAgyPath" Padding="3" Margin="0,0,0,5"/>
-                        <Label Content="Model (empty = the CLI's own default; 'agy models' lists them):" Padding="0,2"/>
-                        <TextBox x:Name="txtAgyModel" Padding="3"/>
-                        <TextBlock Style="{StaticResource Hint}"
-                                   Text="Runs a separate 'agy -p' in an empty folder with your Antigravity sign-in. Actions you haven't approved are refused."/>
-                    </StackPanel>
-                </GroupBox>
-
-                <DockPanel Margin="0,0,0,4">
-                    <Button DockPanel.Dock="Left" x:Name="btnCheck" Content="Check connection" Padding="10,4" Click="CheckConnection_Click"/>
-                    <TextBlock x:Name="txtCheckResult" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <!-- The chart is created when the tab is first shown. -->
+                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource ControlBorder}" BorderThickness="1"
+                            CornerRadius="{StaticResource Corner}" Padding="10,8,12,4">
+                        <Grid x:Name="statisticsHost"/>
+                    </Border>
                 </DockPanel>
+            </TabItem>
 
-                <!-- Prompts: the labels are the level names from PromptLevels -->
-                <TextBlock Text="Prompts" Style="{StaticResource Section}"/>
-                <Label x:Name="lblPromptA" Padding="0,2"/>
-                <TextBox x:Name="txtPromptA" Style="{StaticResource Prompt}"/>
-                <Label x:Name="lblPromptB" Padding="0,2"/>
-                <TextBox x:Name="txtPromptB" Style="{StaticResource Prompt}"/>
-                <Label x:Name="lblPromptC" Padding="0,2"/>
-                <TextBox x:Name="txtPromptC" Style="{StaticResource Prompt}"/>
-                <Label x:Name="lblPromptD" Padding="0,2"/>
-                <TextBox x:Name="txtPromptD" Style="{StaticResource Prompt}"/>
+            <!-- ================= App ================= -->
+            <TabItem x:Name="tabApp" Header="App" Tag="&#xE713;" local:Help.Key="Tabs.App">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="24"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                <!-- Clipboard -->
-                <TextBlock Text="Clipboard" Style="{StaticResource Section}"/>
-                <CheckBox x:Name="chkKeepHistory" Content="Add the rewritten text to Windows clipboard history (Win+V)" Margin="0,0,0,4"/>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Applies only to the text CopyFixPaste writes. Rewrite selection also makes the source app copy your selection. That copy replaces your previous clipboard item and appears in the history as usual."/>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Caption}" Text="General"/>
+                        <local:SettingRow local:Help.Key="App.StartWithWindows">
+                            <CheckBox x:Name="chkStartWithWindows" Content="Start when you sign in to Windows"/>
+                        </local:SettingRow>
+                        <local:SettingRow local:Help.Key="Interface.HoverHelp">
+                            <CheckBox x:Name="chkHoverHelp" Content="Show help when pointing at a setting" Checked="HoverHelp_Changed"
+                                      Unchecked="HoverHelp_Changed"/>
+                        </local:SettingRow>
+                        <local:SettingRow Style="{StaticResource Column}" Label="Working indicator" local:Help.Key="Interface.WorkingIndicator">
+                            <ComboBox x:Name="cmbIndicator"/>
+                        </local:SettingRow>
 
-                <!-- Start-up -->
-                <TextBlock Text="Start-up" Style="{StaticResource Section}"/>
-                <CheckBox x:Name="chkStartWithWindows" Content="Start CopyFixPaste when you sign in to Windows" Margin="0,0,0,4"/>
-                <TextBlock Style="{StaticResource Hint}"
-                           Text="Listed in Windows Settings > Apps > Startup. After moving CopyFixPaste.exe, turn this on again."/>
+                        <TextBlock Style="{StaticResource Caption}" Text="Updates" Margin="0,12,0,6"/>
+                        <local:SettingRow local:Help.Key="Updates.CheckAutomatically">
+                            <CheckBox x:Name="chkCheckUpdates" Content="Check for updates once a day"/>
+                        </local:SettingRow>
+                        <local:SettingRow local:Help.Key="Updates.InstallAutomatically">
+                            <CheckBox x:Name="chkInstallUpdates" Content="Install updates automatically"/>
+                        </local:SettingRow>
+                        <TextBlock x:Name="txtUpdateStatus" Style="{StaticResource Hint}" local:Help.Key="Updates.Status"/>
+                        <WrapPanel Margin="0,4,0,0">
+                            <Button x:Name="btnInstallUpdate" Style="{StaticResource LinkButton}" Content="Install now" FontWeight="SemiBold"
+                                    Margin="0,0,14,2" local:Help.Key="Updates.InstallNow" Click="InstallUpdate_Click"/>
+                            <Button x:Name="btnReleaseNotes" Style="{StaticResource LinkButton}" Content="Release notes" Margin="0,0,14,2"
+                                    local:Help.Key="Updates.ReleaseNotes" Click="ReleaseNotes_Click"/>
+                            <Button x:Name="btnSkipVersion" Style="{StaticResource LinkButton}" Content="Skip this version" Margin="0,0,14,2"
+                                    local:Help.Key="Updates.Skip" Click="SkipVersion_Click"/>
+                            <Button x:Name="btnCheckNow" Style="{StaticResource LinkButton}" Content="Check now" Margin="0,0,14,2"
+                                    local:Help.Key="Updates.CheckNow" Click="CheckNow_Click"/>
+                        </WrapPanel>
+                    </StackPanel>
 
-                <!-- About -->
-                <TextBlock Text="About" Style="{StaticResource Section}"/>
-                <TextBlock x:Name="txtAbout" TextWrapping="Wrap"/>
-                <TextBlock Margin="0,2,0,0">
-                    <Hyperlink x:Name="lnkRepository" RequestNavigate="Link_RequestNavigate">github.com/ristflo/CopyFixPaste</Hyperlink>
-                </TextBlock>
-            </StackPanel>
-        </ScrollViewer>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Style="{StaticResource Caption}" Text="Installation"/>
+                        <TextBlock x:Name="txtInstallation" Style="{StaticResource Hint}" local:Help.Key="Installation.Status"/>
+                        <WrapPanel x:Name="pnlInstallation" Margin="0,4,0,0">
+                            <Button x:Name="btnInstall" Style="{StaticResource LinkButton}" Content="Install for this user" FontWeight="SemiBold"
+                                    Margin="0,0,14,2" local:Help.Key="Installation.Install" Click="Install_Click"/>
+                            <Button x:Name="btnUninstall" Style="{StaticResource LinkButton}" Content="Uninstall…" Margin="0,0,14,2"
+                                    local:Help.Key="Installation.Uninstall" Click="Uninstall_Click"/>
+                            <Button x:Name="btnDeleteCopy" Style="{StaticResource LinkButton}" Content="Delete this copy…" Margin="0,0,14,2"
+                                    local:Help.Key="Installation.Delete" Click="Uninstall_Click"/>
+                        </WrapPanel>
+
+                        <TextBlock Style="{StaticResource Caption}" Text="Settings file" Margin="0,12,0,6"/>
+                        <DockPanel KeyboardNavigation.TabNavigation="Local">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE838;" Margin="4,0,0,0"
+                                    AutomationProperties.Name="Open the settings folder" local:Help.Key="Settings.OpenFolder" Click="OpenFolder_Click"/>
+                            <TextBox x:Name="txtConfigPath" IsReadOnly="True" local:Help.Key="Settings.Path"
+                                     AutomationProperties.Name="Settings file" KeyboardNavigation.TabIndex="0"
+                                     Background="{StaticResource ControlFill}"/>
+                        </DockPanel>
+                        <WrapPanel Margin="0,6,0,0">
+                            <Button Style="{StaticResource LinkButton}" Content="Export…" Margin="0,0,14,2" local:Help.Key="Settings.Export"
+                                    Click="Export_Click"/>
+                            <Button Style="{StaticResource LinkButton}" Content="Import…" Margin="0,0,14,2" local:Help.Key="Settings.Import"
+                                    Click="Import_Click"/>
+                            <Button Style="{StaticResource LinkButton}" Content="Reset to defaults…" Margin="0,0,14,2" local:Help.Key="Settings.Reset"
+                                    Click="Reset_Click"/>
+                        </WrapPanel>
+
+                        <TextBlock Style="{StaticResource Caption}" Text="About" Margin="0,12,0,6"/>
+                        <TextBlock TextWrapping="Wrap"><Run x:Name="runAbout"/> <Hyperlink x:Name="lnkRepository"
+                            RequestNavigate="Link_RequestNavigate">github.com/ristflo/CopyFixPaste</Hyperlink></TextBlock>
+                        <TextBlock x:Name="txtConfigInfo" Style="{StaticResource Hint}" Margin="0,4,0,0" local:Help.Key="Settings.Version"/>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+        </TabControl>
     </DockPanel>
 </Window>

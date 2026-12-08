@@ -1,6 +1,7 @@
 # Builds the portable package: dist\CopyFixPaste-<version>-win-x64-portable.zip.
 # It holds a single self-contained CopyFixPaste.exe that needs no .NET installation, the README,
-# the license and the third-party licenses. Run from any folder: tools\make-portable.ps1
+# the license and the third-party licenses. Next to it goes <zip>.sha256, the checksum the app's
+# updater requires before it installs the package. Run from any folder: tools\make-portable.ps1
 # -SkipTests skips the test run before publishing.
 
 param([switch]$SkipTests)
@@ -13,6 +14,11 @@ $rid = 'win-x64'
 [xml]$csproj = Get-Content $project
 $version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
 if (-not $version) { throw 'No <Version> in CopyFixPaste.csproj.' }
+# The zip is named like the updater expects it (AppVersions.Display): major.minor, plus the build and revision parts
+# only when they are not 0, so <Version>2.1.0</Version> gives CopyFixPaste-2.1-... and 2.1.3 gives CopyFixPaste-2.1.3-...
+$parsed = $null
+if (-not [System.Version]::TryParse($version, [ref]$parsed)) { throw "<Version>$version</Version> is not a version like 2.1 or 2.1.3." }
+$version = if ($parsed.Revision -gt 0) { $parsed.ToString(4) } elseif ($parsed.Build -gt 0) { $parsed.ToString(3) } else { $parsed.ToString(2) }
 
 if (-not $SkipTests) {
     dotnet test (Join-Path $root 'CopyFixPaste.slnx') -c Release
@@ -60,9 +66,15 @@ Copy-Item (Join-Path $runtimePkg 'LICENSE.TXT') (Join-Path $stage 'licenses\dotn
 Copy-Item (Join-Path $runtimePkg 'THIRD-PARTY-NOTICES.TXT') (Join-Path $stage 'licenses\dotnet-THIRD-PARTY-NOTICES.txt')
 
 $zip = Join-Path $dist "$name.zip"
-Remove-Item $zip -Force -ErrorAction SilentlyContinue
+$checksum = "$zip.sha256"
+Remove-Item $zip, $checksum -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 Remove-Item $publish -Recurse -Force
 
+# The format of sha256sum: the hash in lower case, two spaces, the file name. The updater reads the hash.
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText($checksum, "$hash  $name.zip`n", [Text.UTF8Encoding]::new($false))
+
 $size = (Get-Item $zip).Length / 1MB
 Write-Host ("Packaged {0} ({1:N1} MB), from {2}." -f $zip, $size, (Split-Path $runtimePkg -Leaf | ForEach-Object { "runtime $_" }))
+Write-Host "SHA-256 $hash in $(Split-Path $checksum -Leaf)."

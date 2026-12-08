@@ -25,6 +25,16 @@ public sealed class ClaudeCliTests : IDisposable
         try { Directory.Delete(_dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
+    /// <summary>What the real CLI prints for a whole answer with --output-format json (fields as of 2.1.333, shortened).</summary>
+    private const string JsonSuccess =
+        """@echo {"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"done","usage":{"input_tokens":2,"cache_creation_input_tokens":2723,"cache_read_input_tokens":649,"output_tokens":4}}""" + "\r\n";
+
+    /// <summary>Notes the arguments, the text from stdin and the prompt file next to the stub, then answers like the CLI.</summary>
+    private const string Recording =
+        "@echo %*>\"%~dp0args.txt\"\r\n@findstr \"^\" >\"%~dp0stdin.txt\"\r\n@if exist prompt.txt copy /y prompt.txt \"%~dp0prompt-copy.txt\" >nul\r\n" + JsonSuccess;
+
+    private string Arguments => File.ReadAllText(Path.Combine(_dir, "args.txt")).Trim();
+
     private ClaudeCliProvider Stub(string script, TimeSpan? timeout = null)
     {
         // Every stub notes its start, so a test can count how often the CLI ran.
@@ -34,65 +44,133 @@ public sealed class ClaudeCliTests : IDisposable
 
     private int Calls => File.Exists(CallLog) ? File.ReadAllLines(CallLog).Length : 0;
 
-    private static Task<LlmResult> Rewrite(ClaudeCliProvider cli, string text = "hello world", CancellationToken ct = default) =>
-        cli.ProcessAsync(SystemPrompt, text, new Settings(), ct);
+    private static Task<LlmResult> Rewrite(ClaudeCliProvider cli, string text = "hello world",
+        ThinkingLevel thinking = ThinkingLevel.Default, CancellationToken ct = default) =>
+        cli.ProcessAsync(SystemPrompt, text, "", ProviderSettings.DefaultClaudeCliModel, thinking, ct);
 
     [Fact]
     public async Task Text_goes_through_stdin()
     {
-        var cli = Stub("@findstr \"^\"\r\n");
+        var cli = Stub(Recording);
         var result = await Rewrite(cli, "hello world");
         Assert.True(result.IsSuccess, result.Failure.ToString());
-        Assert.Equal("hello world", result.Text);
+        Assert.Equal("hello world", File.ReadAllText(Path.Combine(_dir, "stdin.txt")).TrimEnd('\r', '\n'));
     }
 
     [Fact]
     public async Task System_prompt_goes_into_the_prompt_file_and_nowhere_else()
     {
-        var fromFile = await Rewrite(Stub("@type prompt.txt\r\n"));
-        Assert.Equal(SystemPrompt, fromFile.Text); // byte for byte, without the user's text
+        await Rewrite(Stub(Recording));
 
-        var arguments = await Rewrite(Stub("@echo %*\r\n"));
-        Assert.DoesNotContain("grammar", arguments.Text);
-        Assert.DoesNotContain("hello world", arguments.Text);
+        Assert.Equal(SystemPrompt, File.ReadAllText(Path.Combine(_dir, "prompt-copy.txt"))); // byte for byte, without the user's text
+        Assert.DoesNotContain("grammar", Arguments);
+        Assert.DoesNotContain("hello world", Arguments);
     }
 
     [Fact]
     public async Task Rewrite_runs_isolated_without_tools_or_a_saved_session()
     {
-        var result = await Rewrite(Stub("@echo %*\r\n"));
+        await Rewrite(Stub(Recording));
 
-        Assert.Equal($"-p --tools \"\" --no-session-persistence --safe-mode --system-prompt-file prompt.txt --model {Settings.DefaultClaudeCliModel}",
-            result.Text!.Trim());
+        Assert.Equal("-p --output-format json --tools \"\" --no-session-persistence --safe-mode --system-prompt-file prompt.txt " +
+                     $"--model {ProviderSettings.DefaultClaudeCliModel}", Arguments);
+    }
+
+    [Fact]
+    public async Task The_answer_is_the_result_field_exactly_with_its_white_space_and_real_token_counts()
+    {
+        var cli = Stub("""@echo {"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"  Fixed text.\n","usage":{"input_tokens":2,"cache_creation_input_tokens":2723,"cache_read_input_tokens":649,"output_tokens":4}}""" + "\r\n");
+
+        var result = await Rewrite(cli);
+
+        Assert.Equal("  Fixed text.\n", result.Text);
+        Assert.Equal(new TokenUsage(2 + 2723 + 649, 4), result.Usage);
+    }
+
+    [Fact]
+    public async Task An_error_reported_with_exit_code_0_is_no_result()
+    {
+        var cli = Stub("""@echo {"type":"result","subtype":"success","is_error":true,"stop_reason":"end_turn","result":"API Error: secret details"}""" + "\r\n");
+
+        var result = await Rewrite(cli);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Text);
+        Assert.DoesNotContain("secret", result.UserMessage);
+    }
+
+    [Fact]
+    public async Task An_answer_cut_at_the_output_limit_is_incomplete()
+    {
+        var cli = Stub("""@echo {"type":"result","subtype":"success","is_error":false,"stop_reason":"max_tokens","result":"The first half"}""" + "\r\n");
+
+        var result = await Rewrite(cli);
+
+        Assert.Equal(LlmFailure.Incomplete, result.Failure);
+        Assert.Null(result.Text);
+    }
+
+    [Fact]
+    public async Task Plain_text_from_a_CLI_that_ignored_the_JSON_flag_is_not_taken()
+    {
+        var result = await Rewrite(Stub("@echo Fixed text.\r\n"));
+
+        Assert.Equal(LlmFailure.InvalidResponse, result.Failure);
+    }
+
+    [Fact]
+    public async Task A_CLI_that_does_not_know_the_JSON_flag_is_too_old()
+    {
+        var cli = Stub("@echo error: unknown option '--output-format' 1>&2\r\n@exit /b 1\r\n");
+
+        var result = await Rewrite(cli);
+
+        Assert.Equal(LlmFailure.CliFailed, result.Failure);
+        Assert.Contains("too old", result.UserMessage);
+        Assert.Equal(1, Calls);
+    }
+
+    [Theory]
+    [InlineData(nameof(ThinkingLevel.Low), " --effort low")]
+    [InlineData(nameof(ThinkingLevel.Medium), " --effort medium")]
+    [InlineData(nameof(ThinkingLevel.High), " --effort high")]
+    [InlineData(nameof(ThinkingLevel.Default), "")]
+    [InlineData(nameof(ThinkingLevel.Off), "")] // the CLI can't switch thinking off; Default is sent
+    public async Task Thinking_level_becomes_the_effort_flag(string level, string expected)
+    {
+        var thinking = Enum.Parse<ThinkingLevel>(level);
+        await Rewrite(Stub(Recording), thinking: thinking);
+
+        Assert.EndsWith($"--model {ProviderSettings.DefaultClaudeCliModel}{expected}", Arguments);
     }
 
     [Fact]
     public async Task Cli_without_safe_mode_falls_back_to_strict_mcp_config_and_remembers_it()
     {
-        var cli = Stub(RejectOption("--safe-mode") + "@echo %*\r\n");
+        var cli = Stub(RejectOption("--safe-mode") + Recording);
 
         var first = await Rewrite(cli);
         Assert.True(first.IsSuccess, first.Failure.ToString());
-        Assert.Contains("--strict-mcp-config", first.Text);
-        Assert.DoesNotContain("--safe-mode", first.Text);
+        Assert.Contains("--strict-mcp-config", Arguments);
+        Assert.DoesNotContain("--safe-mode", Arguments);
         Assert.Equal(2, Calls); // refused once, then accepted
 
-        var second = await Rewrite(cli);
-        Assert.Contains("--strict-mcp-config", second.Text);
+        await Rewrite(cli);
+        Assert.Contains("--strict-mcp-config", Arguments);
         Assert.Equal(3, Calls); // the working flag was remembered
     }
 
     [Fact]
     public async Task Cli_that_knows_neither_isolation_flag_runs_without_them()
     {
-        var cli = Stub(RejectOption("--safe-mode") + RejectOption("--strict-mcp-config") + "@echo %*\r\n");
+        var cli = Stub(RejectOption("--safe-mode") + RejectOption("--strict-mcp-config") + Recording);
 
         var result = await Rewrite(cli);
 
         Assert.True(result.IsSuccess, result.Failure.ToString());
-        Assert.DoesNotContain("--safe-mode", result.Text);
-        Assert.DoesNotContain("--strict-mcp-config", result.Text);
-        Assert.Contains("--system-prompt-file prompt.txt", result.Text);
+        Assert.DoesNotContain("--safe-mode", Arguments);
+        Assert.DoesNotContain("--strict-mcp-config", Arguments);
+        Assert.Contains("--system-prompt-file prompt.txt", Arguments);
     }
 
     [Fact]
@@ -117,14 +195,12 @@ public sealed class ClaudeCliTests : IDisposable
             lookups++;
             return new ResolvedCli(CliPath, IsShellShim: true);
         });
-        var settings = new Settings();
-
-        await cli.ProcessAsync(SystemPrompt, "one", settings, CancellationToken.None);
-        await cli.ProcessAsync(SystemPrompt, "two", settings, CancellationToken.None);
+        await cli.ProcessAsync(SystemPrompt, "one", "", "", ThinkingLevel.Default, CancellationToken.None);
+        await cli.ProcessAsync(SystemPrompt, "two", "", "", ThinkingLevel.Default, CancellationToken.None);
         Assert.Equal(1, lookups);
 
-        settings.ClaudeCliPath = CliPath; // the user set a path: look again
-        await cli.ProcessAsync(SystemPrompt, "three", settings, CancellationToken.None);
+        // the user set a path: look again
+        await cli.ProcessAsync(SystemPrompt, "three", CliPath, "", ThinkingLevel.Default, CancellationToken.None);
         Assert.Equal(2, lookups);
     }
 

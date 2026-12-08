@@ -22,8 +22,9 @@ public class AntigravityCliTests
 
     private static CliRun Json(string json, int exitCode = 0) => new(CliOutcome.Exited, exitCode, json);
 
-    private static Task<LlmResult> Rewrite(AntigravityCliProvider agy, string text = "hello world", string model = "") =>
-        agy.ProcessAsync("Fix the grammar.", PromptFormat.UserMessage(text), new Settings { AntigravityCliModel = model }, CancellationToken.None);
+    private static Task<LlmResult> Rewrite(AntigravityCliProvider agy, string text = "hello world", string model = "",
+        ThinkingLevel thinking = ThinkingLevel.Default) =>
+        agy.ProcessAsync("Fix the grammar.", PromptFormat.UserMessage(text), "", model, thinking, CancellationToken.None);
 
     [Fact]
     public async Task Rewrite_returns_the_response_field()
@@ -195,7 +196,7 @@ public class AntigravityCliTests
     {
         var agy = Provider(new CliRun(CliOutcome.Exited, 0, "agy 1.5.30\n"));
 
-        var check = await agy.CheckAsync(new Settings(), CancellationToken.None);
+        var check = await agy.CheckAsync("", CancellationToken.None);
 
         Assert.True(check.Success);
         Assert.Equal($"Found {Agy} (version agy 1.5.30).", check.Message);
@@ -205,8 +206,86 @@ public class AntigravityCliTests
     [Fact]
     public void Model_must_be_a_safe_token()
     {
-        Assert.NotEmpty(new Settings { LlmProvider = Providers.AntigravityCli, AntigravityCliModel = "a b" }.Validate());
-        Assert.Empty(new Settings { LlmProvider = Providers.AntigravityCli, AntigravityCliModel = "gemini-4-hydrogen-low" }.Validate());
-        Assert.Equal("CLI default", new Settings { LlmProvider = Providers.AntigravityCli }.ActiveModel);
+        static AppConfig With(string model)
+        {
+            var config = AppConfig.CreateDefault();
+            config.Providers.Default = ProviderIds.AntigravityCli;
+            config.Providers.AntigravityCli.Model = model;
+            return config;
+        }
+
+        Assert.NotEmpty(With("a b").Validate());
+        Assert.Empty(With("gemini-4-hydrogen-low").Validate());
+        Assert.Equal("Antigravity CLI · CLI default", With("").Resolve(With("").DefaultMode).Label);
+    }
+
+    [Theory]
+    [InlineData(nameof(ThinkingLevel.High), "high")]
+    [InlineData(nameof(ThinkingLevel.Low), "low")]
+    [InlineData(nameof(ThinkingLevel.Off), null)]
+    [InlineData(nameof(ThinkingLevel.Default), null)]
+    public async Task Thinking_level_becomes_the_effort_flag(string level, string? effort)
+    {
+        var thinking = Enum.Parse<ThinkingLevel>(level);
+        var agy = Provider(Json("""{"status":"SUCCESS","response":"ok"}"""));
+
+        await Rewrite(agy, thinking: thinking);
+
+        var args = Assert.Single(_calls).Args.ToList();
+        int index = args.IndexOf("--effort");
+        if (effort is null) Assert.Equal(-1, index);
+        else Assert.Equal(effort, args[index + 1]);
+    }
+
+    // ---------------- The command-line limit (review B-5) ----------------
+
+    [Fact]
+    public async Task A_text_whose_escaped_quotes_overflow_the_command_line_is_refused_before_running()
+    {
+        var text = new string('"', 15_000) + new string('x', 5_000);
+        var agy = Provider(Json(RealSuccess));
+
+        var result = await Rewrite(agy, text);
+
+        Assert.Equal(LlmFailure.BadRequest, result.Failure);
+        Assert.Contains("too long for a command line", result.UserMessage);
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public async Task A_command_line_Windows_refuses_is_reported_as_too_long_not_as_missing()
+    {
+        var agy = Provider(new CliRun(CliOutcome.CommandTooLong));
+
+        var result = await Rewrite(agy);
+
+        Assert.Equal(LlmFailure.BadRequest, result.Failure);
+        Assert.Contains("too long for a command line", result.UserMessage);
+    }
+
+    [Fact]
+    public async Task Windows_error_206_becomes_command_too_long_without_running_anything()
+    {
+        var where = Path.Combine(Environment.SystemDirectory, "where.exe");
+
+        var run = await CliProcess.RunAsync(new ResolvedCli(where, false), [new string('a', 40_000)], null, null,
+            TimeSpan.FromSeconds(10), CancellationToken.None);
+
+        Assert.Equal(CliOutcome.CommandTooLong, run.Outcome);
+    }
+
+    [Theory]
+    [InlineData("plain", 5)]
+    [InlineData("", 2)]
+    [InlineData("two words", 11)]
+    [InlineData("say \"hi\"", 12)]       // quotes around it, and each quote escaped
+    [InlineData(@"C:\path\", 8)]          // no space or quote: as it is
+    [InlineData(@"a b\", 7)]              // a trailing backslash is doubled inside quotes
+    [InlineData(@"a \""", 8)]             // a backslash before a quote: doubled, plus the quote's escape
+    public void Escaped_length_follows_the_argument_list_rules(string argument, int expected)
+    {
+        // The expected lengths follow the rules .NET's ArgumentList escaping uses (quotes around an argument with a
+        // space, tab or quote, or an empty one; each quote escaped; backslashes before a quote or the end doubled).
+        Assert.Equal(expected, CliProcess.EscapedLength(argument));
     }
 }

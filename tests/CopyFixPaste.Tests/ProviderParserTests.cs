@@ -166,4 +166,85 @@ public class ProviderParserTests
     {
         Assert.Equal(expected, ProviderParsers.StripCliFramingNewline(stdout));
     }
+
+    // ---------------- Signs that the model saw only part of the text ----------------
+
+    private const string Ok = """{"role":"assistant","content":"fixed"}""";
+
+    [Theory]
+    [InlineData("""{"truncated":true,"choices":[{"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}]}""")]
+    [InlineData("""{"choices":[{"message":{"role":"assistant","content":"x"},"finish_reason":"stop","truncated":true}]}""")]
+    [InlineData("""{"done_reason":"length","choices":[{"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}]}""")]
+    public void Chat_completion_that_was_cut_is_incomplete(string body)
+    {
+        var r = ProviderParsers.ParseChatCompletion(200, body);
+        Assert.Equal(LlmFailure.Incomplete, r.Failure);
+        Assert.Equal("Incomplete response (the model saw only part of the text). Nothing was changed.", r.UserMessage);
+    }
+
+    [Theory]
+    [InlineData(6000, 999, true)]   // below a sixth of the characters
+    [InlineData(6000, 1000, false)]
+    [InlineData(3000, 10, false)]   // too short a text to judge
+    public void A_prompt_much_smaller_than_the_text_means_the_server_cut_it(int characters, int promptTokens, bool cut)
+    {
+        var body = Chat(Ok).TrimEnd('}') + ",\"usage\":{\"prompt_tokens\":" + promptTokens + ",\"completion_tokens\":5}}";
+        var r = ProviderParsers.ParseChatCompletion(200, body, characters);
+        Assert.Equal(cut ? LlmFailure.Incomplete : LlmFailure.None, r.Failure);
+    }
+
+    [Theory]
+    [InlineData("\"prompt_tokens\":10,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":5000}", "")]
+    [InlineData("\"prompt_tokens\":10,\"completion_tokens\":5", ",\"timings\":{\"cache_n\":5000,\"prompt_n\":10}")]
+    public void Tokens_taken_from_the_cache_count_as_prompt(string usage, string timings)
+    {
+        var body = Chat(Ok).TrimEnd('}') + ",\"usage\":{" + usage + "}" + timings + "}";
+
+        var r = ProviderParsers.ParseChatCompletion(200, body, inputCharacters: 18_000);
+
+        Assert.True(r.IsSuccess, r.Failure.ToString());
+    }
+
+    [Theory]
+    [InlineData(3891, true)]  // 95 % of 4,096
+    [InlineData(3687, true)]  // 90 %
+    [InlineData(2000, false)]
+    public void A_prompt_that_filled_the_context_was_cut(int promptTokens, bool cut)
+    {
+        var body = Chat(Ok).TrimEnd('}') + ",\"usage\":{\"prompt_tokens\":" + promptTokens + ",\"completion_tokens\":5}}";
+
+        var r = ProviderParsers.ParseChatCompletion(200, body, inputCharacters: 6000, contextTokens: 4096);
+
+        Assert.Equal(cut ? LlmFailure.Incomplete : LlmFailure.None, r.Failure);
+    }
+
+    [Theory]
+    [InlineData("""{"error":{"message":"the request exceeds the available context size, try increasing it"}}""", true)]
+    [InlineData("""{"error":{"message":"input is too long for the context"}}""", true)]
+    [InlineData("""{"object":"error","message":"This model's maximum context length is 4096 tokens. However, you requested 9000 tokens."}""", true)]
+    [InlineData("""{"object":"error","message":"The prompt (total length 9000) is longer than the maximum model length of 4096."}""", true)]
+    [InlineData("""{"error":{"message":"invalid model"}}""", false)]
+    public void Context_overflow_errors_are_recognised(string body, bool exceeds)
+    {
+        Assert.Equal(exceeds, ProviderParsers.ExceedsContext(body));
+    }
+
+    [Fact]
+    public void Context_sizes_are_read_where_each_server_reports_them()
+    {
+        Assert.Equal(8192, ProviderParsers.OllamaContextLength(
+            """{"models":[{"name":"a:latest","model":"a:latest","context_length":4096},{"name":"b:latest","model":"b:latest","context_length":8192}]}""",
+            "b:latest"));
+        Assert.Null(ProviderParsers.OllamaContextLength("""{"models":[{"name":"a:latest","model":"a:latest"}]}""", "a:latest"));
+        Assert.Equal(40960, ProviderParsers.OllamaShowContextLength(
+            """{"model_info":{"general.architecture":"qwen3","qwen3.context_length":40960}}"""));
+        Assert.Equal(32768, ProviderParsers.OpenAiMaxModelLength("""{"data":[{"id":"q","max_model_len":32768}]}""", "q"));
+        Assert.Equal(4096, ProviderParsers.LlamaCppContextLength("""{"default_generation_settings":{"n_ctx":4096}}"""));
+        Assert.Null(ProviderParsers.LlamaCppContextLength("not json"));
+        Assert.Equal(8192, ProviderParsers.OllamaShowNumCtx("""{"parameters":"stop \"<|im_end|>\"\nnum_ctx                        8192"}"""));
+        Assert.Null(ProviderParsers.OllamaShowNumCtx("""{"parameters":"temperature 0.7"}"""));
+        Assert.Equal(4096, ProviderParsers.OllamaLoadedContext("""{"model_info":{"llama.context_length":131072}}"""));
+        Assert.Equal(2048, ProviderParsers.OllamaLoadedContext("""{"parameters":"num_ctx 8192","model_info":{"llama.context_length":2048}}"""));
+        Assert.Null(ProviderParsers.OllamaLoadedContext("""{"error":"model not found"}"""));
+    }
 }

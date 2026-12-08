@@ -42,11 +42,19 @@ public class LocalModelProviderTests
         return body.RootElement.GetProperty("model").GetString()!;
     }
 
-    private static Task<LlmResult> Rewrite(StubHandler server, string url = Url, string preferredModel = "") =>
-        new ProviderRouter(new MemoryCredentialStore(), server).ProcessAsync(Text, LevelPrompt,
-            new Settings { LlmProvider = Providers.Local, LocalUrl = url, LocalModel = preferredModel }, CancellationToken.None);
+    private static ProviderSettings Local(string url = Url, string preferredModel = "") =>
+        new() { Default = ProviderIds.Local, Local = { Url = url, Model = preferredModel } };
 
-    private static IEnumerable<RecordedRequest> ChatRequests(StubHandler server) => server.Requests.Where(r => r.Method == HttpMethod.Post);
+    private static RewriteRequest Request(string preferredModel = "", ThinkingLevel thinking = ThinkingLevel.Default) =>
+        new(Text, LevelPrompt, new RewriteSetup(ProviderIds.Local, preferredModel, thinking));
+
+    private static Task<LlmResult> Rewrite(StubHandler server, string url = Url, string preferredModel = "",
+        ThinkingLevel thinking = ThinkingLevel.Default) =>
+        new ProviderRouter(new MemoryCredentialStore(), server).ProcessAsync(Request(preferredModel, thinking), Local(url, preferredModel),
+            CancellationToken.None);
+
+    private static IEnumerable<RecordedRequest> ChatRequests(StubHandler server) =>
+        server.Requests.Where(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == "/v1/chat/completions");
 
     private static string[] ChatModels(StubHandler server) => ChatRequests(server).Select(r =>
     {
@@ -237,9 +245,7 @@ public class LocalModelProviderTests
     {
         var server = Server(ollamaPs: OllamaPs("first", "second"));
         var router = new ProviderRouter(new MemoryCredentialStore(), server);
-        var settings = new Settings { LlmProvider = Providers.Local, LocalUrl = Url, LocalModel = "second" };
-
-        var check = await router.CheckAsync(settings, null, CancellationToken.None);
+        var check = await router.CheckAsync(ProviderIds.Local, Local(Url, "second"), null, CancellationToken.None);
 
         Assert.True(check.Success);
         Assert.Equal("Running: first, second. CopyFixPaste will use second.", check.Message);
@@ -251,7 +257,7 @@ public class LocalModelProviderTests
     {
         var router = new ProviderRouter(new MemoryCredentialStore(), new StubHandler(_ => throw new HttpRequestException("refused")));
 
-        var check = await router.CheckAsync(new Settings { LlmProvider = Providers.Local, LocalUrl = Url }, null, CancellationToken.None);
+        var check = await router.CheckAsync(ProviderIds.Local, Local(), null, CancellationToken.None);
 
         Assert.False(check.Success);
         Assert.Equal($"No model is running at {Url}. Start one and try again.", check.Message);
@@ -300,5 +306,245 @@ public class LocalModelProviderTests
             while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { } // the request head ends with an empty line
             await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray());
         });
+    }
+
+    // ---------------- Thinking ----------------
+
+    [Theory]
+    [InlineData(nameof(ThinkingLevel.Low), "low")]
+    [InlineData(nameof(ThinkingLevel.High), "high")]
+    public async Task Ollama_thinking_levels_become_reasoning_effort(string level, string effort)
+    {
+        var thinking = Enum.Parse<ThinkingLevel>(level);
+        var server = Server(ollamaPs: OllamaPs("qwen3:latest"));
+
+        await Rewrite(server, thinking: thinking);
+
+        using var body = JsonDocument.Parse(Assert.Single(ChatRequests(server)).Body);
+        Assert.Equal(["messages", "model", "reasoning_effort", "stream"], body.RootElement.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(effort, body.RootElement.GetProperty("reasoning_effort").GetString());
+    }
+
+    [Fact]
+    public async Task Ollama_thinking_off_is_what_default_sends()
+    {
+        var server = Server(ollamaPs: OllamaPs("qwen3:latest"));
+
+        await Rewrite(server, thinking: ThinkingLevel.Off);
+
+        using var body = JsonDocument.Parse(Assert.Single(ChatRequests(server)).Body);
+        Assert.Equal("none", body.RootElement.GetProperty("reasoning_effort").GetString());
+    }
+
+    [Fact]
+    public async Task Openai_compatible_thinking_levels_turn_thinking_on_with_that_effort()
+    {
+        var server = Server(models: Models("qwen36"));
+
+        await Rewrite(server, thinking: ThinkingLevel.Medium);
+
+        using var body = JsonDocument.Parse(Assert.Single(ChatRequests(server)).Body);
+        var root = body.RootElement;
+        Assert.Equal("medium", root.GetProperty("reasoning_effort").GetString());
+        Assert.True(root.GetProperty("chat_template_kwargs").GetProperty("enable_thinking").GetBoolean());
+    }
+
+    // ---------------- Never a partial result ----------------
+
+    [Fact]
+    public async Task A_truncated_llama_cpp_response_is_incomplete()
+    {
+        var server = Server(models: Models("small"), chat: _ => StubHandler.Json(HttpStatusCode.OK,
+            Chat("Fixed text").Replace("\"choices\"", "\"truncated\":true,\"choices\"", StringComparison.Ordinal)));
+
+        var result = await Rewrite(server);
+
+        Assert.Equal(LlmFailure.Incomplete, result.Failure);
+        Assert.Contains("Nothing was changed", result.UserMessage);
+    }
+
+    [Fact]
+    public async Task A_prompt_over_the_context_is_refused_without_trying_another_model()
+    {
+        var server = Server(models: Models("small", "other"), chat: _ => StubHandler.Json(HttpStatusCode.BadRequest,
+            """{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}"""));
+
+        var result = await Rewrite(server);
+
+        Assert.Equal(LlmFailure.Incomplete, result.Failure);
+        Assert.Single(ChatRequests(server));
+    }
+
+    [Fact]
+    public async Task Context_size_comes_from_ollama_ps()
+    {
+        var ps = """{"models":[{"name":"qwen3:latest","model":"qwen3:latest","size":1,"context_length":8192}]}""";
+        var server = Server(ollamaPs: ps);
+        var router = new ProviderRouter(new MemoryCredentialStore(), server);
+
+        var limit = await router.GetContextLimitAsync(Request(), Local(), CancellationToken.None);
+
+        Assert.Equal(new ContextLimit("qwen3:latest", Tokens: 8192), limit);
+        Assert.Empty(ChatRequests(server));
+    }
+
+    [Fact]
+    public async Task Context_size_of_llama_cpp_comes_from_props_and_is_asked_once()
+    {
+        var server = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/v1/models" => StubHandler.Json(HttpStatusCode.OK, Models("qwen36")),
+            "/props" => StubHandler.Json(HttpStatusCode.OK, """{"default_generation_settings":{"n_ctx":4096},"total_slots":1}"""),
+            _ => Status(HttpStatusCode.NotFound),
+        });
+        var router = new ProviderRouter(new MemoryCredentialStore(), server);
+
+        var first = await router.GetContextLimitAsync(Request(), Local(), CancellationToken.None);
+        var second = await router.GetContextLimitAsync(Request(), Local(), CancellationToken.None);
+
+        Assert.Equal(4096, first!.Tokens);
+        Assert.Equal(first, second);
+        Assert.Single(server.Requests, r => r.Uri.AbsolutePath == "/props");
+        Assert.All(server.Requests, r => Assert.Equal(HttpMethod.Get, r.Method)); // only reads
+    }
+
+    [Fact]
+    public async Task Context_size_of_vllm_comes_from_its_model_list()
+    {
+        var models = """{"object":"list","data":[{"id":"qwen36","object":"model","max_model_len":32768}]}""";
+        var router = new ProviderRouter(new MemoryCredentialStore(), Server(models: models));
+
+        var limit = await router.GetContextLimitAsync(Request(), Local(), CancellationToken.None);
+
+        Assert.Equal(32768, limit!.Tokens);
+    }
+
+    [Fact]
+    public async Task An_unknown_context_size_is_null()
+    {
+        var router = new ProviderRouter(new MemoryCredentialStore(), Server(models: Models("qwen36")));
+
+        Assert.Null(await router.GetContextLimitAsync(Request(), Local(), CancellationToken.None));
+    }
+
+    // ---------------- Review fixes: every model that answers fits, Ollama's loaded context, thinking refused ----------------
+
+    private static string OllamaPsWithContext(params (string Name, int Context)[] models) =>
+        $$"""{"models":[{{string.Join(",", models.Select(m => $$"""{"name":"{{m.Name}}","model":"{{m.Name}}","size":1,"context_length":{{m.Context}}}"""))}}]}""";
+
+    private static RewriteRequest LongRequest(int characters) =>
+        new(new string('x', characters), LevelPrompt, new RewriteSetup(ProviderIds.Local, "", ThinkingLevel.Default));
+
+    [Fact]
+    public async Task A_running_model_too_small_for_the_text_gets_nothing_when_the_first_cannot_chat()
+    {
+        var server = Server(ollamaPs: OllamaPsWithContext(("embed", 8192), ("chat", 2048)),
+            chat: model => model == "embed"
+                ? StubHandler.Json(HttpStatusCode.BadRequest, """{"error":"\"embed\" does not support chat"}""")
+                : StubHandler.Json(HttpStatusCode.OK, Chat("cut")));
+        var router = new ProviderRouter(new MemoryCredentialStore(), server);
+        var request = LongRequest(7000);
+
+        Assert.True(ContextBudget.Check(request, await router.GetContextLimitAsync(request, Local(), CancellationToken.None))!.Fits);
+        var result = await router.ProcessAsync(request, Local(), CancellationToken.None);
+
+        Assert.Equal(LlmFailure.Incomplete, result.Failure);
+        Assert.Equal(["embed"], ChatModels(server)); // nothing went to "chat"
+    }
+
+    [Fact]
+    public async Task The_coordinator_writes_and_pastes_nothing_when_no_running_model_fits()
+    {
+        var server = Server(ollamaPs: OllamaPsWithContext(("embed", 8192), ("chat", 2048)),
+            chat: model => model == "embed"
+                ? StubHandler.Json(HttpStatusCode.BadRequest, """{"error":"\"embed\" does not support chat"}""")
+                : StubHandler.Json(HttpStatusCode.OK, Chat("cut")));
+        var text = new string('x', 7000);
+        var clipboard = new FakeClipboard("OLD");
+        var env = new FakeEnvironment();
+        var source = env.Foreground!.Window;
+        var capture = new FakeCapture(() => new CaptureResult(CaptureFailure.None, text, clipboard.Copy(text), source, "Code - Insiders"));
+        var config = AppConfig.CreateDefault();
+        config.Providers.Local.Url = Url;
+        var coordinator = new OperationCoordinator(clipboard, capture, new ProviderRouter(new MemoryCredentialStore(), server), new FakeUi(),
+            () => config, new ResultPaster(env, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100)));
+        int writes = clipboard.Writes;
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal(writes, clipboard.Writes);
+        Assert.Empty(env.Pastes);
+        Assert.DoesNotContain("chat", ChatModels(server));
+    }
+
+    [Theory]
+    [InlineData("\"parameters\":\"temperature 0.7\\nnum_ctx 4096\",", 4096)]
+    [InlineData("\"parameters\":\"num_ctx                        8192\",", 8192)]
+    [InlineData("", 4096)] // no num_ctx: Ollama's default
+    public async Task Without_context_length_in_ps_Ollama_s_loaded_context_comes_from_show(string parameters, int expected)
+    {
+        var show = "{" + parameters + "\"model_info\":{\"general.architecture\":\"llama\",\"llama.context_length\":131072}}";
+        var server = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/ps" => StubHandler.Json(HttpStatusCode.OK, OllamaPs("llama3:latest")),
+            "/api/show" => StubHandler.Json(HttpStatusCode.OK, show),
+            _ => Status(HttpStatusCode.NotFound),
+        });
+        var router = new ProviderRouter(new MemoryCredentialStore(), server);
+
+        var limit = await router.GetContextLimitAsync(Request(), Local(), CancellationToken.None);
+
+        Assert.Equal(expected, limit!.Tokens);
+        Assert.DoesNotContain(server.Requests, r => r.Body.Contains("num_ctx", StringComparison.Ordinal)); // never sent
+    }
+
+    [Fact]
+    public async Task A_model_that_refuses_thinking_gets_the_request_once_more_without_it()
+    {
+        int chats = 0;
+        var server = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/ps" => StubHandler.Json(HttpStatusCode.OK, OllamaPs("plain", "other")),
+            "/v1/chat/completions" when chats++ == 0 =>
+                StubHandler.Json(HttpStatusCode.BadRequest, """{"error":"\"plain\" does not support thinking"}"""),
+            "/v1/chat/completions" => StubHandler.Json(HttpStatusCode.OK, Chat("Fixed text")),
+            _ => Status(HttpStatusCode.NotFound),
+        });
+        var router = new ProviderRouter(new MemoryCredentialStore(), server);
+
+        var result = await router.ProcessAsync(Request("plain", ThinkingLevel.High), Local(Url, "plain"), CancellationToken.None);
+        var again = await router.ProcessAsync(Request("plain", ThinkingLevel.High), Local(Url, "plain"), CancellationToken.None);
+
+        Assert.Equal("Fixed text", result.Text);
+        Assert.Equal("Fixed text", again.Text);
+        var bodies = ChatRequests(server).Select(r => JsonElement.Parse(r.Body)).ToList();
+        Assert.Equal(["plain", "plain", "plain"], bodies.Select(b => b.GetProperty("model").GetString()));
+        Assert.Equal("high", bodies[0].GetProperty("reasoning_effort").GetString());
+        Assert.False(bodies[1].TryGetProperty("reasoning_effort", out _));
+        Assert.False(bodies[2].TryGetProperty("reasoning_effort", out _)); // remembered for the session
+    }
+
+    [Fact]
+    public async Task A_vllm_context_error_is_incomplete_and_not_passed_on()
+    {
+        var server = Server(models: Models("small", "other"), chat: _ => StubHandler.Json(HttpStatusCode.BadRequest,
+            """{"object":"error","message":"This model's maximum context length is 4096 tokens. However, you requested 9000 tokens.","type":"BadRequestError","code":400}"""));
+
+        var result = await Rewrite(server);
+
+        Assert.Equal(LlmFailure.Incomplete, result.Failure);
+        Assert.Single(ChatRequests(server));
+    }
+
+    [Fact]
+    public async Task A_prompt_that_filled_the_known_context_is_incomplete()
+    {
+        var ps = OllamaPsWithContext(("qwen3:latest", 4096));
+        var cut = Chat("Fixed text").TrimEnd('}') + ",\"usage\":{\"prompt_tokens\":4000,\"completion_tokens\":5}}";
+        var server = Server(ollamaPs: ps, chat: _ => StubHandler.Json(HttpStatusCode.OK, cut));
+
+        var result = await Rewrite(server);
+
+        Assert.Equal(LlmFailure.Incomplete, result.Failure);
     }
 }

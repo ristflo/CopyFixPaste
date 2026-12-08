@@ -6,7 +6,7 @@ namespace CopyFixPaste.Services.Llm;
 /// <summary>
 /// Runs a one-off "agy -p" rewrite with the Antigravity CLI, the successor of the Gemini CLI, in an empty
 /// temporary directory. The CLI has no option for a system prompt and doesn't document plain-text stdin,
-/// so the level prompt and the text go together in the -p argument. It is an agent: actions the user
+/// so the mode's prompt and the text go together in the -p argument. It is an agent: actions the user
 /// hasn't approved are refused in headless mode, and the empty folder gives it no files to work on.
 /// The CLI saves every run as a conversation, which holds the text; the provider deletes it afterwards.
 /// </summary>
@@ -15,22 +15,31 @@ internal sealed class AntigravityCliProvider
     public const string Name = "Antigravity CLI";
 
     /// <summary>
-    /// Windows limits a command line to 32,767 characters. Quotes and backslashes in the text are escaped,
-    /// so the prompt keeps a margin below that.
+    /// The longest prompt, as it is written on the command line: Windows limits a command line to 32,767 characters,
+    /// and the program's path and the other arguments need the rest. Quotes and some backslashes in the text are
+    /// escaped and so count twice; see <see cref="EscapeOverhead"/>.
     /// </summary>
     public const int MaxPromptLength = 30_000;
 
+    /// <summary>The prompt as it is sent: the mode's prompt and the wrapped text in one argument.</summary>
+    public static string Prompt(string systemPrompt, string userMessage) => $"{systemPrompt}\n\n{userMessage}";
+
+    /// <summary>How many characters the command line's escaping adds to <paramref name="prompt"/>.</summary>
+    public static int EscapeOverhead(string prompt) => CliProcess.EscapedLength(prompt) - prompt.Length;
+
     private readonly TimeSpan _timeout;
-    private readonly Func<Settings, ResolvedCli?> _resolver;
+    private readonly Func<string?, ResolvedCli?> _resolver;
     private readonly CliRunner _run;
 
     /// <summary>The deletion of the last rewrite's conversation, which runs after the result is returned.</summary>
     internal Task PendingCleanup { get; private set; } = Task.CompletedTask;
 
-    public AntigravityCliProvider(TimeSpan? timeout = null, Func<Settings, ResolvedCli?>? resolver = null, CliRunner? run = null)
+    /// <param name="timeout">The deadline at thinking Default; a higher level lengthens it.</param>
+    /// <param name="resolver">Finds the CLI from the configured path (empty: search); tests pass a fake.</param>
+    public AntigravityCliProvider(TimeSpan? timeout = null, Func<string?, ResolvedCli?>? resolver = null, CliRunner? run = null)
     {
         _timeout = timeout ?? ProviderDeadlines.Rewrite;
-        _resolver = resolver ?? (s => Resolve(s.AntigravityCliPath));
+        _resolver = resolver ?? Resolve;
         _run = run ?? CliProcess.RunAsync;
     }
 
@@ -41,24 +50,27 @@ internal sealed class AntigravityCliProvider
         return CliProcess.Find("agy", configuredPath, [Path.Combine(local, "agy", "bin")]);
     }
 
-    public Task<LlmResult> ProcessAsync(string systemPrompt, string userMessage, Settings settings, CancellationToken ct) =>
+    /// <param name="configuredPath">The CLI's path from the config; empty to search for it.</param>
+    /// <param name="model">Empty for the CLI's own default.</param>
+    public Task<LlmResult> ProcessAsync(string systemPrompt, string userMessage, string? configuredPath, string model,
+        ThinkingLevel thinking, CancellationToken ct) =>
         // Finding the CLI and starting the process both block, so they stay off the UI thread.
-        Task.Run(() => ProcessCoreAsync(systemPrompt, userMessage, settings, ct), CancellationToken.None);
+        Task.Run(() => ProcessCoreAsync(systemPrompt, userMessage, configuredPath, model.Trim(), thinking, ct), CancellationToken.None);
 
-    private async Task<LlmResult> ProcessCoreAsync(string systemPrompt, string userMessage, Settings settings, CancellationToken ct)
+    private async Task<LlmResult> ProcessCoreAsync(string systemPrompt, string userMessage, string? configuredPath, string model,
+        ThinkingLevel thinking, CancellationToken ct)
     {
-        var cli = _resolver(settings);
+        var cli = _resolver(configuredPath ?? "");
         if (cli is null) return LlmResult.Fail(LlmFailure.CliNotFound, Name);
         if (cli.IsShellShim) return LlmResult.Fail(LlmFailure.CliFailed, "set its path to agy.exe; a .cmd launcher can't take the text");
+        if (model.Length > 0 && !AppConfig.IsSafeCliToken(model)) return LlmResult.Fail(LlmFailure.NotConfigured, "invalid CLI model");
 
-        var model = settings.AntigravityCliModel?.Trim() ?? "";
-        if (model.Length > 0 && !Settings.IsSafeCliToken(model)) return LlmResult.Fail(LlmFailure.NotConfigured, "invalid CLI model");
+        var prompt = Prompt(systemPrompt, userMessage);
+        var arguments = Arguments(prompt, model, thinking);
+        if (CliProcess.EscapedLength(prompt) > MaxPromptLength || CliProcess.CommandLineLength(cli.Path, arguments) > CliProcess.MaxCommandLine)
+            return LlmResult.Fail(LlmFailure.BadRequest, CliProcess.TooLongForCommandLine);
 
-        var prompt = $"{systemPrompt}\n\n{userMessage}";
-        if (prompt.Length > MaxPromptLength)
-            return LlmResult.Fail(LlmFailure.BadRequest, $"over {MaxPromptLength:N0} characters, the limit of a Windows command line");
-
-        var run = await _run(cli, Arguments(prompt, model), null, null, _timeout, ct);
+        var run = await _run(cli, arguments, null, null, ProviderDeadlines.ForThinking(_timeout, thinking), ct);
         Diagnostics.Log("agy", $"{run.Outcome} exit {run.ExitCode}");
         if (run.Outcome == CliOutcome.Exited && ProviderParsers.AntigravityConversationId(run.Stdout) is { } id)
             PendingCleanup = DeleteConversationAsync(cli, id);
@@ -68,6 +80,7 @@ internal sealed class AntigravityCliProvider
             CliOutcome.Cancelled => LlmResult.Fail(LlmFailure.Cancelled),
             CliOutcome.TimedOut => LlmResult.Fail(LlmFailure.Timeout),
             CliOutcome.StartFailed => LlmResult.Fail(LlmFailure.CliNotFound, Name),
+            CliOutcome.CommandTooLong => LlmResult.Fail(LlmFailure.BadRequest, CliProcess.TooLongForCommandLine),
             _ => ProviderParsers.ParseAntigravity(run.ExitCode, run.Stdout, run.Stderr),
         };
     }
@@ -94,7 +107,7 @@ internal sealed class AntigravityCliProvider
     /// -p runs one prompt headless. JSON output separates the answer from errors, and with slash commands
     /// off a text that starts with "/" is sent as it is.
     /// </summary>
-    public static List<string> Arguments(string prompt, string model)
+    public static List<string> Arguments(string prompt, string model, ThinkingLevel thinking = ThinkingLevel.Default)
     {
         var args = new List<string> { "-p", prompt, "--output-format", "json", "--disable-slash-commands" };
         if (model.Length > 0)
@@ -102,12 +115,18 @@ internal sealed class AntigravityCliProvider
             args.Add("--model");
             args.Add(model);
         }
+        // "agy --help" (1.5) lists --effort low|medium|high|xhigh|max, the same values as the Claude CLI.
+        if (ClaudeCliProvider.EffortFlag(thinking) is { } effort)
+        {
+            args.Add("--effort");
+            args.Add(effort);
+        }
         return args;
     }
 
-    public async Task<ConnectionCheckResult> CheckAsync(Settings settings, CancellationToken ct)
+    public async Task<ConnectionCheckResult> CheckAsync(string? configuredPath, CancellationToken ct)
     {
-        var cli = _resolver(settings);
+        var cli = _resolver(configuredPath ?? "");
         if (cli is null) return new(false, @"Antigravity CLI (agy) not found on PATH or in %LOCALAPPDATA%\agy\bin. Set its path.");
         return await CliProcess.CheckVersionAsync(_run, cli, ct);
     }

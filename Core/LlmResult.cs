@@ -29,15 +29,22 @@ internal enum LlmFailure
 }
 
 /// <summary>
+/// The tokens a provider reports for one request. Output includes thinking tokens where the provider counts them
+/// separately (Gemini's "thoughtsTokenCount"), since they are billed as output.
+/// </summary>
+internal sealed record TokenUsage(long InputTokens, long OutputTokens);
+
+/// <summary>
 /// Either completed text or a failure category. Only a successful result may reach the clipboard.
 /// <see cref="Detail"/> is a short, safe hint (status code, finish reason, model name, server address) —
-/// never a raw response body, stderr or prompt content.
+/// never a raw response body, stderr or prompt content. <see cref="Usage"/> is the provider's own token count, when
+/// it reports one, for the statistics.
 /// </summary>
-internal sealed record LlmResult(string? Text, LlmFailure Failure, string? Detail = null)
+internal sealed record LlmResult(string? Text, LlmFailure Failure, string? Detail = null, TokenUsage? Usage = null)
 {
     public bool IsSuccess => Failure == LlmFailure.None && Text is not null;
 
-    public static LlmResult Ok(string text) => new(text, LlmFailure.None);
+    public static LlmResult Ok(string text, TokenUsage? usage = null) => new(text, LlmFailure.None, Usage: usage);
 
     public static LlmResult Fail(LlmFailure failure, string? detail = null) => new(null, failure, detail);
 
@@ -56,7 +63,7 @@ internal sealed record LlmResult(string? Text, LlmFailure Failure, string? Detai
         LlmFailure.BadRequest => $"The provider rejected the request{Suffix()}.",
         LlmFailure.ServerError => "The provider had an error. Try again.",
         LlmFailure.Blocked => $"The provider blocked the response{Suffix()}.",
-        LlmFailure.Incomplete => $"Incomplete response{Suffix()}.",
+        LlmFailure.Incomplete => $"Incomplete response{Suffix()}. Nothing was changed.",
         LlmFailure.Empty => "The provider returned an empty response.",
         LlmFailure.InvalidResponse => "Unexpected response from the provider.",
         LlmFailure.CliNotFound => $"{Detail ?? "The CLI"} not found. Install it or set its path in Settings.",

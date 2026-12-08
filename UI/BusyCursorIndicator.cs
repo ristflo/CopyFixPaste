@@ -21,7 +21,7 @@ namespace CopyFixPaste;
 /// <c>UpdateLayeredWindow</c> call; there is no WPF window, layout or render pass per frame. Dispose
 /// destroys the window, the bitmap and the timer, so nothing exists between rewrites.
 /// </remarks>
-internal sealed class BusyCursorIndicator : IDisposable
+internal sealed class BusyCursorIndicator : IBusyIndicator
 {
     private const double Diameter = 22;
     private const double OffsetDip = 14; // below and to the right of the pointer tip, like the "working in background" cursor
@@ -49,6 +49,12 @@ internal sealed class BusyCursorIndicator : IDisposable
         _tick = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(1000.0 / 30) };
         _tick.Tick += (_, _) => Update(force: false);
     }
+
+    /// <summary>Shows the spinner. It doesn't use the estimate, and a running spinner keeps turning.</summary>
+    public void Start(TimeSpan estimate) => Start();
+
+    /// <summary>The spinner just disappears.</summary>
+    public void Complete() => Dispose();
 
     public void Start()
     {

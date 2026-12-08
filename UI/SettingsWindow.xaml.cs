@@ -1,238 +1,257 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using CopyFixPaste.Configuration;
-using CopyFixPaste.Core;
 using CopyFixPaste.Services;
 using CopyFixPaste.Services.Llm;
+using CopyFixPaste.Services.Installation;
+using CopyFixPaste.Services.Statistics;
+using CopyFixPaste.Services.Updates;
 
 namespace CopyFixPaste;
 
+/// <summary>What the Settings window works with. App and the tests build it the same way.</summary>
+/// <param name="BuildBindings">The global shortcuts a config asks for, ready to register.</param>
+/// <param name="Statistics">The local statistics for the Statistics tab; read only when that tab is shown.</param>
+/// <param name="Updates">The update check and install, for the App tab; null hides them.</param>
+/// <param name="Installation">Install, uninstall and delete, for the App tab; null hides them.</param>
+internal sealed record SettingsContext(
+    ConfigStore Store,
+    ICredentialStore Credentials,
+    ProviderRouter Providers,
+    HotkeyService Hotkeys,
+    Func<AppConfig, IReadOnlyList<HotkeyBinding>> BuildBindings,
+    StartupRegistration Startup,
+    WindowsClipboardFeatures ClipboardFeatures,
+    IHotkeyProbe Probe,
+    TimeProvider Time,
+    StatisticsStore? Statistics = null,
+    UpdateManager? Updates = null,
+    IInstallationActions? Installation = null);
+
 /// <summary>
-/// The Settings window. It edits a draft copy: the live settings and the saved file change only when
-/// validation, shortcut registration and the file write all succeed. API keys are written to Windows
-/// Credential Manager just before the file, so a failed file write can leave them changed; the window
-/// then says so.
+/// The Settings window. It edits a draft copy: the live config and the saved file change only when validation,
+/// shortcut registration and the file write all succeed. It is modeless and leaves the global shortcuts registered,
+/// so a rewrite started while it is open works and uses the saved config; only while a shortcut recorder has the
+/// keyboard focus are the shortcuts suspended. API keys are written to Windows Credential Manager just before the
+/// file, so a failed file write can leave them changed; the window then says so. Start with Windows and the Windows
+/// clipboard features are Windows settings, read when the window opens and written on Save when they changed.
 /// </summary>
-[SuppressMessage("Design", "CA1001", Justification = "A window is not disposable; the Closed handler disposes the field.")]
+[SuppressMessage("Design", "CA1001", Justification = "A window is not disposable; the Closed handler disposes the fields.")]
 internal partial class SettingsWindow : Window
 {
-    private const string RecordingText = "Recording… press keys now";
+    private readonly SettingsContext _ctx;
+    private AppConfig _draft;
 
-    private static readonly Brush ErrorBrush = new SolidColorBrush(Color.FromRgb(0xB0, 0x00, 0x20));
+    /// <summary>True while the controls are being filled from the draft, so their change handlers don't write back.</summary>
+    private bool _loading;
 
-    // What other apps used these shortcuts for, as of December 2026.
-    private static readonly Dictionary<string, string> KnownConflicts = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>Every setting row, by the tab that holds it, for the change highlights.</summary>
+    private readonly List<(TabItem Tab, SettingRow Row)> _rows = [];
+
+    public SettingsWindow(SettingsContext context)
     {
-        ["Ctrl+Shift+Space"] = "VS Code and Insiders use this for Trigger Parameter Hints.",
-        ["Ctrl+Space"] = "VS Code uses this for Trigger Suggest; Windows may use it to switch input methods.",
-        ["Ctrl+Shift+Tab"] = "Editors and browsers use this to go to the previous tab.",
-        ["Ctrl+Shift+P"] = "VS Code uses this for the Command Palette.",
-        ["Ctrl+Shift+C"] = "Terminals use this to copy; browsers to inspect elements.",
-        ["Ctrl+Shift+V"] = "Terminals use this to paste; VS Code to open the Markdown preview.",
-        ["Ctrl+Alt+V"] = "Office uses this for Paste Special.",
-        ["Ctrl+Shift+L"] = "VS Code uses this to select all occurrences.",
-        ["Ctrl+Shift+K"] = "VS Code uses this to delete a line.",
-        ["Ctrl+Shift+Alt+L"] = "VS Code uses this for Open Quick Chat.",
-        ["Ctrl+Shift+I"] = "VS Code uses this to open chat in agent mode; browsers for developer tools.",
-        ["Ctrl+Shift+O"] = "ChatGPT uses this for a new chat; VS Code to go to a symbol.",
-        ["Ctrl+Shift+Escape"] = "Windows uses this for Task Manager; Claude Code to open in an editor tab.",
-        ["Ctrl+Alt+F"] = "Claude Code uses this to toggle its focus view.",
-        ["Ctrl+Alt+K"] = "Claude Code uses this to insert an @-mention.",
-        ["Alt+K"] = "Claude Code uses this to insert an @-mention.",
-        ["Ctrl+Alt+L"] = "Antigravity uses this to insert terminal output.",
-        ["Ctrl+Alt+M"] = "Antigravity uses this to comment on a selection.",
-        ["Ctrl+L"] = "Antigravity and browsers use this.",
-        ["Ctrl+I"] = "Antigravity and VS Code chat use this.",
-        ["Ctrl+N"] = "Claude Code and Codex use this for a new conversation.",
-        ["Win+Shift+V"] = "PowerToys Advanced Paste uses this.",
-        ["Win+Shift+C"] = "PowerToys Color Picker uses this.",
-        ["Win+Shift+T"] = "PowerToys Text Extractor uses this.",
-    };
-
-    private readonly Settings _draft;
-    private readonly ICredentialStore _credentials;
-    private readonly ProviderRouter _providers;
-    private readonly Func<Settings, IReadOnlyList<HotkeyRegistrationFailure>> _applyHotkeys;
-    private readonly Dictionary<TextBox, TextBlock> _recorderWarnings;
-
-    /// <summary>Saved API keys the user asked to remove. They are deleted when the settings are saved.</summary>
-    private readonly HashSet<string> _keysToRemove = [];
-    private readonly StartupRegistration _startup;
-    private readonly bool _startsWithWindows;
-    private CancellationTokenSource? _checkCts;
-
-    public SettingsWindow(ICredentialStore credentials, ProviderRouter providers,
-        Func<Settings, IReadOnlyList<HotkeyRegistrationFailure>> applyHotkeys, StartupRegistration startup)
-    {
+        _ctx = context;
+        _draft = context.Store.Current.Clone();
+        ConfirmDiscard = () => AppDialogs.ConfirmDiscard(new WindowInteropHelper(this).Handle);
+        ConfirmDelete = AskToDelete;
+        _loading = true; // LoadDraft ends it
         InitializeComponent();
-        _credentials = credentials;
-        _startup = startup;
-        _startsWithWindows = startup.IsEnabled;
-        _providers = providers;
-        _applyHotkeys = applyHotkeys;
-        _draft = SettingsManager.Current.Clone();
-        _recorderWarnings = new()
-        {
-            [txtSelectionHotkey] = warnSelectionHotkey,
-            [txtClipboardHotkey] = warnClipboardHotkey,
-            [txtHotkeyA] = warnHotkeyA,
-            [txtHotkeyB] = warnHotkeyB,
-            [txtHotkeyC] = warnHotkeyC,
-            [txtHotkeyD] = warnHotkeyD,
-        };
+        _startsWithWindows = ReadStartup();
+        _clipboardState = ReadClipboardFeatures();
+        CollectRows();
 
         FillChoices();
         LoadDraft();
-        txtAbout.Text = $"CopyFixPaste {AppInfo.Version}. {AppInfo.Copyright}. Free software under the MIT License.";
+        runAbout.Text = $"CopyFixPaste {AppInfo.Version}. {AppInfo.Copyright}. Free software under the MIT License.";
         lnkRepository.NavigateUri = new Uri(AppInfo.RepositoryUrl);
+        txtConfigPath.Text = context.Store.FilePath;
+        WatchUpdates();
+        RefreshInstallation();
+
+        tabs.SelectionChanged += Tabs_SelectionChanged;
+        WatchModelText(true);
+        Deactivated += (_, _) => EndRecording();
         Closed += (_, _) =>
         {
+            WatchModelText(false);
+            EndRecording();
             _checkCts?.Cancel();
             _checkCts?.Dispose();
+            CancelModelList();
+            (_ctx.Probe as IDisposable)?.Dispose();
         };
     }
 
-    private void Link_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
-    {
-        e.Handled = true;
-        try
-        {
-            Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            Diagnostics.Log("settings", $"link not opened: {ex.GetType().Name}");
-        }
-    }
-
-    /// <summary>Fills the lists and the texts that come from constants, so each is written in one place.</summary>
+    /// <summary>Fills the lists whose entries come from constants, so each is written in one place.</summary>
     private void FillChoices()
     {
-        Fill(cmbSelectionMode,
-            (SelectionModes.Popup, "Popup: choose a level each time"),
-            (SelectionModes.Hotkeys, "Per-level shortcuts: one shortcut per level"),
-            (SelectionModes.Default, "Default level: no popup"));
-        Fill(cmbDefaultLevel, [.. PromptLevels.All.Select(level => (level.Id, level.Label))]);
         Fill(cmbCopyKeystroke,
             (CopyKeystrokes.CtrlC, "Ctrl+C to copy, Ctrl+V to paste"),
             (CopyKeystrokes.CtrlInsert, "Ctrl+Insert to copy, Shift+Insert to paste"));
-        Fill(cmbProvider,
-            (Providers.Local, "Local model (Ollama, llama.cpp, vLLM)"),
-            (Providers.ClaudeCli, "Claude CLI"),
-            (Providers.AntigravityCli, "Antigravity CLI (Gemini)"),
-            (Providers.Gemini, "Gemini API"),
-            (Providers.Anthropic, "Claude API (Anthropic)"));
-
-        foreach (var (label, level) in new[] { lblPromptA, lblPromptB, lblPromptC, lblPromptD }.Zip(PromptLevels.All))
-            label.Content = level.Label;
-
-        hintAnthropicModel.Text = $"Any model ID your account can use. The default is {Settings.DefaultAnthropicModel}.";
-        hintGeminiModel.Text = $"Any model ID your account can use. The default is {Settings.DefaultGeminiModel}.";
-        lblCliModel.Content = $"Model (default {Settings.DefaultClaudeCliModel}; empty = the CLI's own default):";
+        Fill(cmbProvider, [.. ProviderIds.All.Select(id => (id, ProviderName(id)))]);
+        Fill(cmbModeLength,
+            (nameof(ExpectedLength.Same), "About the same as the text"),
+            (nameof(ExpectedLength.Any), "Any length"));
+        Fill(cmbIndicator,
+            (nameof(WorkingIndicator.Spinner), "Spinner at the pointer"),
+            (nameof(WorkingIndicator.ProgressBar), "Progress bar below the pointer"));
+        Fill(cmbChartMetric,
+            (nameof(StatisticsMetric.Rewrites), "Rewrites"),
+            (nameof(StatisticsMetric.Words), "Words"),
+            (nameof(StatisticsMetric.Tokens), "Tokens"));
+        cmbChartMetric.SelectedIndex = 0;
+        lstProviders.ItemsSource = _providerItems;
+        lstModes.ItemsSource = _modeItems;
+        cmbAnthropicModel.ItemsSource = KnownModels.For(ProviderIds.Anthropic);
+        cmbGeminiModel.ItemsSource = KnownModels.For(ProviderIds.Gemini);
+        cmbCliModel.ItemsSource = KnownModels.For(ProviderIds.ClaudeCli);
     }
 
+    /// <summary>Puts the draft into every control. Runs on open, after Import and after Reset.</summary>
     private void LoadDraft()
     {
-        var s = _draft;
-        SetHotkey(txtSelectionHotkey, s.SelectionHotkey);
-        SetHotkey(txtClipboardHotkey, s.ClipboardHotkey);
-        SetHotkey(txtHotkeyA, s.HotkeyLevelA);
-        SetHotkey(txtHotkeyB, s.HotkeyLevelB);
-        SetHotkey(txtHotkeyC, s.HotkeyLevelC);
-        SetHotkey(txtHotkeyD, s.HotkeyLevelD);
-        SelectByTag(cmbSelectionMode, s.PromptSelectionMode);
-        SelectByTag(cmbDefaultLevel, s.DefaultPromptLevel);
-        SelectByTag(cmbCopyKeystroke, s.CopyKeystroke);
-        txtNoCopyApps.Text = string.Join(Environment.NewLine, s.NoCopyKeystrokeApps);
-        txtThreshold.Text = s.CharCountThreshold.ToString(CultureInfo.CurrentCulture);
-        chkConfirm.IsChecked = s.ConfirmBeforeSending;
-        chkPasteResult.IsChecked = s.PasteResult;
-        chkStartWithWindows.IsChecked = _startsWithWindows;
-        SelectByTag(cmbProvider, s.LlmProvider);
-        txtAnthropicModel.Text = s.AnthropicModel;
-        txtGeminiModel.Text = s.GeminiModel;
-        txtLocalUrl.Text = s.LocalUrl;
-        txtLocalModel.Text = s.LocalModel;
-        txtCliPath.Text = s.ClaudeCliPath;
-        txtCliModel.Text = s.ClaudeCliModel;
-        txtAgyPath.Text = s.AntigravityCliPath;
-        txtAgyModel.Text = s.AntigravityCliModel;
-        txtPromptA.Text = s.PromptLevelA;
-        txtPromptB.Text = s.PromptLevelB;
-        txtPromptC.Text = s.PromptLevelC;
-        txtPromptD.Text = s.PromptLevelD;
-        chkKeepHistory.IsChecked = s.KeepHistory;
-        RefreshKeyLabels();
-        RefreshProviderGroups();
-        RefreshModeControls();
+        _loading = true;
+        try
+        {
+            var c = _draft;
+            SetRecorder(txtSelectionHotkey, c.Shortcuts.RewriteSelection);
+            SetRecorder(txtClipboardHotkey, c.Shortcuts.RewriteClipboard);
+            rdoAskWithPopup.IsChecked = c.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.Popup;
+            rdoUseDefaultMode.IsChecked = c.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.DefaultMode;
+            chkWarnConflicts.IsChecked = c.Shortcuts.WarnAboutConflicts;
+
+            SelectByTag(cmbProvider, c.Providers.Default);
+            cmbAnthropicModel.Text = c.Providers.ClaudeApi.Model;
+            cmbGeminiModel.Text = c.Providers.Gemini.Model;
+            txtLocalUrl.Text = c.Providers.Local.Url;
+            cmbLocalModel.Text = c.Providers.Local.Model;
+            txtCliPath.Text = c.Providers.ClaudeCli.Path;
+            cmbCliModel.Text = c.Providers.ClaudeCli.Model;
+            txtAgyPath.Text = c.Providers.AntigravityCli.Path;
+            txtAgyModel.Text = c.Providers.AntigravityCli.Model;
+
+            SelectByTag(cmbCopyKeystroke, c.Capture.CopyKeystroke);
+            txtNoCopyApps.Text = string.Join(Environment.NewLine, c.Capture.NoKeystrokeApps);
+            txtThreshold.Text = c.Capture.CharacterLimit.ToString(CultureInfo.CurrentCulture);
+            chkConfirm.IsChecked = c.Capture.ConfirmBeforeSending;
+            chkPasteResult.IsChecked = c.Capture.PasteResult;
+            chkKeepHistory.IsChecked = c.Clipboard.KeepHistory;
+
+            chkStatistics.IsChecked = c.Statistics.Enabled;
+            chkStartWithWindows.IsChecked = _startsWithWindows;
+            chkHoverHelp.IsChecked = c.Interface.HoverHelp;
+            SelectByTag(cmbIndicator, c.Interface.WorkingIndicator.ToString());
+            chkCheckUpdates.IsChecked = c.Updates.CheckAutomatically;
+            chkInstallUpdates.IsChecked = c.Updates.InstallAutomatically;
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        Help.SetIsOn(this, _draft.Interface.HoverHelp);
+        LoadClipboardFeatures();
+        LoadProviders();
+        LoadModes();
+        RefreshMainBehavior();
+        RefreshShortcutWarnings();
+        RefreshConfigInfo();
+        RefreshNotices();
     }
 
-    /// <summary>Copies the form into the draft. Returns parse problems that Validate can't see.</summary>
+    /// <summary>Copies the controls that are not written through into the draft. Returns parse problems Validate can't see.</summary>
     private List<string> ReadForm()
     {
         var problems = new List<string>();
-        var s = _draft;
-        s.SelectionHotkey = HotkeyValue(txtSelectionHotkey);
-        s.ClipboardHotkey = HotkeyValue(txtClipboardHotkey);
-        s.HotkeyLevelA = HotkeyValue(txtHotkeyA);
-        s.HotkeyLevelB = HotkeyValue(txtHotkeyB);
-        s.HotkeyLevelC = HotkeyValue(txtHotkeyC);
-        s.HotkeyLevelD = HotkeyValue(txtHotkeyD);
-        s.PromptSelectionMode = SelectedTag(cmbSelectionMode) ?? "";
-        s.DefaultPromptLevel = SelectedTag(cmbDefaultLevel) ?? "";
-        s.CopyKeystroke = SelectedTag(cmbCopyKeystroke) ?? "";
-        s.NoCopyKeystrokeApps = txtNoCopyApps.Text
+        var c = _draft;
+        c.Providers.Default = SelectedTag(cmbProvider) ?? "";
+        c.Providers.ClaudeApi.Model = cmbAnthropicModel.Text.Trim();
+        c.Providers.Gemini.Model = cmbGeminiModel.Text.Trim();
+        c.Providers.Local.Url = txtLocalUrl.Text.Trim();
+        c.Providers.Local.Model = cmbLocalModel.Text.Trim();
+        c.Providers.ClaudeCli.Path = txtCliPath.Text.Trim();
+        c.Providers.ClaudeCli.Model = cmbCliModel.Text.Trim();
+        c.Providers.AntigravityCli.Path = txtAgyPath.Text.Trim();
+        c.Providers.AntigravityCli.Model = txtAgyModel.Text.Trim();
+
+        c.Capture.CopyKeystroke = SelectedTag(cmbCopyKeystroke) ?? "";
+        c.Capture.NoKeystrokeApps = txtNoCopyApps.Text
             .Split(['\r', '\n', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (int.TryParse(txtThreshold.Text.Trim(), NumberStyles.Integer, CultureInfo.CurrentCulture, out int threshold)) c.Capture.CharacterLimit = threshold;
+        else problems.Add(CaptureSettings.CharacterLimitError);
+        c.Capture.ConfirmBeforeSending = chkConfirm.IsChecked == true;
+        c.Capture.PasteResult = chkPasteResult.IsChecked == true;
+        c.Clipboard.KeepHistory = chkKeepHistory.IsChecked == true;
 
-        if (int.TryParse(txtThreshold.Text.Trim(), NumberStyles.Integer, CultureInfo.CurrentCulture, out int threshold)) s.CharCountThreshold = threshold;
-        else problems.Add(Settings.CharacterLimitError);
+        c.Statistics.Enabled = chkStatistics.IsChecked == true;
+        c.Interface.HoverHelp = chkHoverHelp.IsChecked == true;
+        c.Interface.WorkingIndicator = Enum.TryParse<WorkingIndicator>(SelectedTag(cmbIndicator), out var indicator) ? indicator : WorkingIndicator.Spinner;
+        c.Updates.CheckAutomatically = chkCheckUpdates.IsChecked == true;
+        c.Updates.InstallAutomatically = chkInstallUpdates.IsChecked == true;
 
-        s.ConfirmBeforeSending = chkConfirm.IsChecked == true;
-        s.PasteResult = chkPasteResult.IsChecked == true;
-        s.LlmProvider = SelectedTag(cmbProvider) ?? "";
-        s.AnthropicModel = txtAnthropicModel.Text.Trim();
-        s.GeminiModel = txtGeminiModel.Text.Trim();
-        s.LocalUrl = txtLocalUrl.Text.Trim();
-        s.LocalModel = txtLocalModel.Text.Trim();
-        s.ClaudeCliPath = txtCliPath.Text.Trim();
-        s.ClaudeCliModel = txtCliModel.Text.Trim();
-        s.AntigravityCliPath = txtAgyPath.Text.Trim();
-        s.AntigravityCliModel = txtAgyModel.Text.Trim();
-        s.PromptLevelA = txtPromptA.Text;
-        s.PromptLevelB = txtPromptB.Text;
-        s.PromptLevelC = txtPromptC.Text;
-        s.PromptLevelD = txtPromptD.Text;
-        s.KeepHistory = chkKeepHistory.IsChecked == true;
+        // State the app keeps in the file, not settings: a check or a skip while the window is open must not be undone.
+        var saved = _ctx.Store.Current;
+        c.Updates.LastCheck = saved.Updates.LastCheck;
+        c.Updates.SkippedVersion = saved.Updates.SkippedVersion;
+        c.Installation.AskedAt = saved.Installation.AskedAt;
         return problems;
     }
 
-    private void SaveButton_Click(object sender, RoutedEventArgs e)
+    /// <summary>The mode editor shows the default provider and model, so it reads the other tabs when it is shown again.</summary>
+    private void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (e.Source != tabs) return;
+        EndRecording();
+        CancelModelList();
+        ReadForm();
+        if (tabs.SelectedItem == tabModes) ShowMode(CurrentMode);
+        if (tabs.SelectedItem == tabProviders)
+        {
+            RefreshProviderBadges();
+            ShowProviderWithNotice();
+        }
+        if (tabs.SelectedItem == tabStatistics) _ = ShowStatisticsAsync();
+    }
+
+    // ---------------- Save and cancel ----------------
+
+    private void Save_Executed(object sender, ExecutedRoutedEventArgs e) => Save();
+
+    private void SaveButton_Click(object sender, RoutedEventArgs e) => Save();
+
+    private void Save()
+    {
+        EndRecording();
         var problems = ReadForm();
         problems.AddRange(_draft.Validate());
 
-        // An API provider needs its own key: typed now, or saved and not about to be removed.
-        var credentialId = Providers.CredentialId(_draft.LlmProvider);
-        if (credentialId is not null && !WillHaveKey(credentialId))
-            problems.Add($"Enter an API key for {Providers.DisplayName(_draft.LlmProvider)} or choose another provider.");
+        // Each API provider a mode can reach needs its own key: typed now, or saved and not about to be removed.
+        foreach (var provider in _draft.ProvidersInUse())
+        {
+            if (ProviderIds.CredentialId(provider) is { } credentialId && !WillHaveKey(credentialId))
+                problems.Add($"Enter an API key for {ProviderIds.DisplayName(provider)} or choose another provider.");
+        }
 
         if (problems.Count > 0)
         {
-            ShowStatus(string.Join(Environment.NewLine, problems));
+            ShowStatus(string.Join(Environment.NewLine, problems.Distinct()));
             return;
         }
 
-        var failures = _applyHotkeys(_draft);
+        // The previous set stays registered when the new one can't be.
+        var failures = _ctx.Hotkeys.ApplyOrRollback(_ctx.BuildBindings(_draft));
         if (failures.Count > 0)
         {
-            HotkeyService.UnregisterAll(); // still editing; App restores the working set when the window closes
-            ShowStatus($"Nothing was saved. {string.Join(" ", failures.Select(f => f.Message))} Choose a different shortcut or clear it.");
+            ShowStatus($"Nothing was saved. {string.Join(" ", failures.Select(f => f.Message))} Choose different keys or clear the shortcut.");
+            RefreshShortcutWarnings();
             return;
         }
 
@@ -241,310 +260,229 @@ internal partial class SettingsWindow : Window
         {
             keysChanged |= ApplyKeyChange(CredentialIds.Anthropic, pwdAnthropic);
             keysChanged |= ApplyKeyChange(CredentialIds.Gemini, pwdGemini);
-            SettingsManager.Save(_draft);
+            // A copy: the draft stays the window's own, so later edits never reach the live config unsaved.
+            _ctx.Store.Save(_draft.Clone());
         }
         catch (Exception ex)
         {
-            HotkeyService.UnregisterAll();
             Diagnostics.Error("settings-save", ex);
+            _ctx.Hotkeys.ApplyBestEffort(_ctx.BuildBindings(_ctx.Store.Current));
             ShowStatus($"Settings could not be saved ({ex.GetType().Name}). " +
                        (keysChanged ? "API key changes were saved." : "Nothing was changed."));
             RefreshKeyLabels();
             return;
         }
 
-        // Not stored in settings.json: the Run entry is the setting. Changed only when the box was, so an
-        // entry for another copy of the app is left alone.
+        if (!ApplyWindowsSettings()) return;
+        CloseWithoutAsking();
+    }
+
+    /// <summary>Start with Windows and the clipboard features: changed only when the box was, so a setting made elsewhere stays.</summary>
+    private bool ApplyWindowsSettings()
+    {
         bool startWithWindows = chkStartWithWindows.IsChecked == true;
         if (startWithWindows != _startsWithWindows)
         {
             try
             {
-                _startup.SetEnabled(startWithWindows);
+                _ctx.Startup.SetEnabled(startWithWindows);
             }
             catch (Exception ex)
             {
                 Diagnostics.Error("startup", ex);
                 ShowStatus($"Settings were saved, but start-up with Windows could not be changed ({ex.GetType().Name}).");
-                return;
+                return false;
             }
         }
 
-        Close();
+        if (_clipboardState is { } before)
+        {
+            try
+            {
+                _ctx.ClipboardFeatures.Apply(before, chkWindowsHistory.IsChecked == true, chkWindowsSync.IsChecked == true);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Error("clipboard-features", ex);
+                ShowStatus($"Settings were saved, but the Windows clipboard settings could not be changed ({ex.GetType().Name}).");
+                return false;
+            }
+        }
+        return true;
     }
 
     private void CancelButton_Click(object sender, RoutedEventArgs e) => Close();
 
-    // ---------------- API keys ----------------
+    private bool _closeWithoutAsking;
 
-    private string? TypedKey(string credentialId) => credentialId switch
-    {
-        CredentialIds.Anthropic => pwdAnthropic.Password,
-        CredentialIds.Gemini => pwdGemini.Password,
-        _ => null,
-    };
+    /// <summary>
+    /// Asks "Discard your changes?"; true discards. Tests replace it. The question is a task dialog owned by the window.
+    /// </summary>
+    internal Func<bool> ConfirmDiscard { get; set; }
 
-    private bool HasSavedKey(string id)
+    /// <summary>Closes without the question: after a save, and when the app exits, installs, uninstalls or updates.</summary>
+    internal void CloseWithoutAsking()
     {
-        try { return !string.IsNullOrEmpty(_credentials.Get(id)); }
-        catch (Exception ex) { Diagnostics.Error("credentials", ex); return false; }
+        _closeWithoutAsking = true;
+        Close();
     }
 
-    /// <summary>True when the provider will have a key once the settings are saved.</summary>
-    private bool WillHaveKey(string id) =>
-        !string.IsNullOrWhiteSpace(TypedKey(id)) || (HasSavedKey(id) && !_keysToRemove.Contains(id));
-
-    /// <summary>Stores a typed key, or deletes the saved one if its removal is pending. Returns true when the store changed.</summary>
-    private bool ApplyKeyChange(string id, PasswordBox box)
+    /// <summary>Esc, Cancel and the title bar's close button ask first when something changed.</summary>
+    protected override void OnClosing(CancelEventArgs e)
     {
-        var typed = box.Password.Trim();
-        if (typed.Length > 0)
-        {
-            _credentials.Set(id, typed);
-            box.Clear();
-        }
-        else if (_keysToRemove.Contains(id))
-        {
-            _credentials.Delete(id);
-        }
-        else
-        {
-            return false;
-        }
+        base.OnClosing(e);
+        if (e.Cancel || _closeWithoutAsking) return;
+        EndRecording();
+        if (HasAnyChange() && !ConfirmDiscard()) e.Cancel = true;
+    }
 
-        _keysToRemove.Remove(id);
+    /// <summary>
+    /// Whether closing would lose something: the draft differs from the saved settings (or a field can't be read), an
+    /// API key was typed or marked for removal, or a Windows setting's box was changed.
+    /// </summary>
+    internal bool HasAnyChange()
+    {
+        bool unreadable = ReadForm().Count > 0;
+        return unreadable || HasUnsavedChanges()
+            || pwdAnthropic.Password.Length > 0 || pwdGemini.Password.Length > 0 || _keysToRemove.Count > 0
+            || (chkStartWithWindows.IsChecked == true) != _startsWithWindows
+            || (_clipboardState is { } before &&
+                ((chkWindowsHistory.IsChecked == true) != before.History || (chkWindowsSync.IsChecked == true) != before.Sync));
+    }
+
+    /// <summary>Esc closes the "Show changes" list first, not the window.</summary>
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (ClosePopupOnEscape(e.Key))
+        {
+            e.Handled = true;
+            return;
+        }
+        base.OnPreviewKeyDown(e);
+    }
+
+    /// <summary>True when <paramref name="key"/> was Esc and closed the "Show changes" list.</summary>
+    internal bool ClosePopupOnEscape(Key key)
+    {
+        if (key != Key.Escape || !changesPopup.IsOpen) return false;
+        changesPopup.IsOpen = false;
         return true;
     }
 
-    private void RemoveAnthropicKey_Click(object sender, RoutedEventArgs e) => MarkKeyForRemoval(CredentialIds.Anthropic, pwdAnthropic);
+    // ---------------- Change notices ----------------
 
-    private void RemoveGeminiKey_Click(object sender, RoutedEventArgs e) => MarkKeyForRemoval(CredentialIds.Gemini, pwdGemini);
-
-    private void MarkKeyForRemoval(string id, PasswordBox box)
+    /// <summary>Highlights the fields of the active change notices and lists them in the info bar.</summary>
+    private void RefreshNotices()
     {
-        _keysToRemove.Add(id);
-        box.Clear();
-        RefreshKeyLabels();
-    }
-
-    private void RefreshKeyLabels()
-    {
-        ShowKeyState(CredentialIds.Anthropic, lblAnthropicKey, btnRemoveAnthropicKey);
-        ShowKeyState(CredentialIds.Gemini, lblGeminiKey, btnRemoveGeminiKey);
-    }
-
-    private void ShowKeyState(string id, TextBlock label, Button removeButton)
-    {
-        bool saved = HasSavedKey(id);
-        bool removing = saved && _keysToRemove.Contains(id);
-        label.Text = removing ? "The saved key will be removed when you save."
-            : saved ? "A key is saved. Type a new one to replace it."
-            : "No key saved.";
-        removeButton.IsEnabled = saved && !removing;
-    }
-
-    // ---------------- Connection check ----------------
-
-    private async void CheckConnection_Click(object sender, RoutedEventArgs e)
-    {
-        try
+        var now = _ctx.Time.GetLocalNow();
+        var active = ChangeNotices.Active(_draft.ChangeNotices, now);
+        infoBar.Visibility = VisibleIf(active.Count > 0 && !_infoBarClosed);
+        if (active.Count > 0)
         {
-            ReadForm();
-            var id = Providers.CredentialId(_draft.LlmProvider);
-            var typed = id is null ? null : TypedKey(id);
-            if (id is not null && string.IsNullOrWhiteSpace(typed) && _keysToRemove.Contains(id))
+            var until = active.Max(n => n.Since) + ChangeNotices.Lifetime;
+            txtInfoBar.Text = $"Settings were updated. {active.Count} changed {(active.Count == 1 ? "setting is" : "settings are")} " +
+                              $"highlighted until {until.LocalDateTime:d}.";
+            lstChanges.ItemsSource = active.Select(n => n.Message).Distinct().ToList();
+        }
+        RefreshHighlights();
+    }
+
+    /// <summary>Sets each row's notice, the mode rows for the mode in the editor, and marks the tabs that hold one.</summary>
+    private void RefreshHighlights()
+    {
+        var now = _ctx.Time.GetLocalNow();
+        var modeId = CurrentMode?.Id;
+        foreach (var (_, row) in _rows)
+        {
+            var key = Help.GetKey(row)!;
+            if (modeId is not null) key = key.Replace("Modes[*]", $"Modes[{modeId}]", StringComparison.Ordinal);
+            var notices = ChangeNotices.For(_draft.ChangeNotices, key, now);
+            row.Notice = notices.Count == 0 ? null
+                : string.Join(Environment.NewLine, notices.Select(n => $"{n.Message} ({n.Since.LocalDateTime:d})"));
+        }
+        foreach (var tab in tabs.Items.OfType<TabItem>())
+            SettingRow.SetHasNotice(tab, _rows.Any(r => r.Tab == tab && r.Row.Notice is not null));
+        if (_providerItems.Any(p => p.HasNotice != ProviderHasNotice(p.Id))) RefreshProviderBadges();
+    }
+
+    private bool _infoBarClosed;
+
+    private void CloseInfoBar_Click(object sender, RoutedEventArgs e)
+    {
+        _infoBarClosed = true;
+        infoBar.Visibility = Visibility.Collapsed;
+    }
+
+
+    private void CollectRows()
+    {
+        foreach (var tab in tabs.Items.OfType<TabItem>())
+        {
+            foreach (var row in Descendants<SettingRow>(tab))
             {
-                ShowCheckResult(ErrorBrush, "The saved key is marked for removal. Enter a key to check.");
-                return;
+                if (Help.GetKey(row) is not null) _rows.Add((tab, row));
             }
-
-            _checkCts?.Cancel();
-            _checkCts?.Dispose();
-            _checkCts = new CancellationTokenSource(ProviderDeadlines.CheckOverall);
-            btnCheck.IsEnabled = false;
-            ShowCheckResult(Brushes.Black, "Checking…");
-
-            var result = await _providers.CheckAsync(_draft, typed, _checkCts.Token);
-            ShowCheckResult(result.Success ? Brushes.DarkGreen : ErrorBrush, result.Message);
         }
-        catch (Exception ex)
+    }
+
+    /// <summary>The logical descendants, which include the content of tabs that were never shown.</summary>
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
         {
-            Diagnostics.Error("check", ex);
-            ShowCheckResult(ErrorBrush, "The check failed unexpectedly.");
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
         }
-        finally
-        {
-            btnCheck.IsEnabled = true;
-        }
-    }
-
-    private void ShowCheckResult(Brush colour, string message)
-    {
-        txtCheckResult.Foreground = colour;
-        txtCheckResult.Text = message;
-    }
-
-    // ---------------- Provider and mode ----------------
-
-    private void Provider_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (!IsLoaded) return;
-        RefreshProviderGroups();
-        txtCheckResult.Text = "";
-    }
-
-    private void SelectionMode_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (IsLoaded) RefreshModeControls();
-    }
-
-    private void RefreshProviderGroups()
-    {
-        var provider = SelectedTag(cmbProvider);
-        grpAnthropic.Visibility = VisibleIf(provider == Providers.Anthropic);
-        grpGemini.Visibility = VisibleIf(provider == Providers.Gemini);
-        grpLocal.Visibility = VisibleIf(provider == Providers.Local);
-        grpCli.Visibility = VisibleIf(provider == Providers.ClaudeCli);
-        grpAgy.Visibility = VisibleIf(provider == Providers.AntigravityCli);
-    }
-
-    private void RefreshModeControls()
-    {
-        var mode = SelectedTag(cmbSelectionMode);
-        grpLevelHotkeys.IsEnabled = mode == SelectionModes.Hotkeys;
-        cmbDefaultLevel.IsEnabled = mode != SelectionModes.Popup;
-        UpdateWarning(txtSelectionHotkey); // what an empty shortcut means depends on the mode
-    }
-
-    // ---------------- Shortcut recorder ----------------
-    // While a recorder has the focus it shows RecordingText, and its Tag holds the value to go back to.
-
-    private void SetHotkey(TextBox box, string value)
-    {
-        box.Text = value;
-        UpdateWarning(box);
-    }
-
-    private static string HotkeyValue(TextBox box) => box.Text == RecordingText ? (box.Tag as string ?? "") : box.Text.Trim();
-
-    private void ClearShortcut_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: TextBox box })
-        {
-            box.Tag = "";
-            SetHotkey(box, "");
-        }
-    }
-
-    private void Recorder_GotFocus(object sender, RoutedEventArgs e)
-    {
-        if (sender is TextBox box && box.Text != RecordingText)
-        {
-            box.Tag = box.Text;
-            box.Text = RecordingText;
-        }
-    }
-
-    private void Recorder_LostFocus(object sender, RoutedEventArgs e)
-    {
-        if (sender is not TextBox box) return;
-        if (box.Text == RecordingText) box.Text = box.Tag as string ?? "";
-        UpdateWarning(box);
-    }
-
-    private void Recorder_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (sender is not TextBox box) return;
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        var modifiers = Keyboard.Modifiers;
-
-        if (key == Key.Tab && modifiers is (ModifierKeys.None or ModifierKeys.Shift)) return; // normal navigation
-        e.Handled = true;
-
-        if (key == Key.Escape && modifiers == ModifierKeys.None)
-        {
-            MoveOn(box); // LostFocus restores the old value
-            return;
-        }
-
-        if (key is (Key.Back or Key.Delete) && modifiers == ModifierKeys.None)
-        {
-            box.Tag = "";
-            box.Text = "";
-            MoveOn(box);
-            return;
-        }
-
-        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift
-            or Key.LWin or Key.RWin or Key.None or Key.ImeProcessed or Key.DeadCharProcessed)
-        {
-            return; // wait for the main key
-        }
-
-        var chord = new HotkeyChord(key, modifiers);
-        var error = HotkeyParser.Validate(chord);
-        if (error is not null)
-        {
-            _recorderWarnings[box].Text = $"{chord}: {error}";
-            return;
-        }
-
-        box.Tag = chord.ToString();
-        box.Text = chord.ToString();
-        MoveOn(box);
-    }
-
-    private static void MoveOn(TextBox box) => box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
-
-    private void UpdateWarning(TextBox box)
-    {
-        var warning = _recorderWarnings[box];
-        var text = HotkeyValue(box);
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            warning.Text = NoShortcutNote(box);
-            return;
-        }
-
-        if (!HotkeyParser.TryParse(text, out var chord, out var error))
-        {
-            warning.Text = error ?? "";
-            return;
-        }
-
-        if (KnownConflicts.TryGetValue(chord.ToString(), out var conflict))
-            warning.Text = conflict;
-        else if (chord.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
-            warning.Text = "Ctrl+Alt is AltGr on German and many other keyboards; this can block typing characters such as @ € { } [ ] \\ | ~.";
-        else
-            warning.Text = "";
-    }
-
-    /// <summary>What an empty shortcut means for the user. Only Rewrite copied text is also in the tray menu.</summary>
-    private string NoShortcutNote(TextBox box)
-    {
-        if (box == txtClipboardHotkey) return "No shortcut. Use the tray menu.";
-        if (box != txtSelectionHotkey) return "";
-        return SelectedTag(cmbSelectionMode) == SelectionModes.Hotkeys
-            ? "No shortcut. Use the level shortcuts."
-            : "No shortcut. Rewrite selection is off.";
     }
 
     // ---------------- Helpers ----------------
 
-    private void ShowStatus(string message) => txtStatus.Text = message;
+    private void Link_RequestNavigate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+    {
+        e.Handled = true;
+        OpenShell(e.Uri.OriginalString);
+    }
+
+    private static void OpenShell(string target, string? arguments = null)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Arguments = arguments ?? "" })?.Dispose();
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Diagnostics.Log("settings", $"not opened: {ex.GetType().Name}");
+        }
+    }
+
+    private enum StatusKind { Error, Success }
+
+    private void ShowStatus(string message, StatusKind kind = StatusKind.Error)
+    {
+        txtStatus.Foreground = (Brush)FindResource(kind == StatusKind.Error ? "ErrorText" : "SuccessText");
+        txtStatus.Text = message;
+        txtStatus.ToolTip = message.Length > 0 ? message : null;
+    }
 
     private static Visibility VisibleIf(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
 
     private static void Fill(ComboBox box, params (string Tag, string Text)[] choices)
     {
+        box.Items.Clear();
         foreach (var (tag, text) in choices) box.Items.Add(new ComboBoxItem { Tag = tag, Content = text });
     }
 
     private static void SelectByTag(ComboBox box, string? tag)
     {
-        box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == tag) ?? box.Items[0];
+        box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == tag) ?? box.Items.OfType<object>().FirstOrDefault();
     }
 
     private static string? SelectedTag(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string;
+
+    /// <summary>The provider's name in the lists of this window.</summary>
+    private static string ProviderName(string provider) => provider switch
+    {
+        ProviderIds.Gemini => "Gemini API",
+        _ => ProviderIds.DisplayName(provider),
+    };
 }

@@ -5,10 +5,17 @@ namespace CopyFixPaste.Tests;
 
 public class OperationCoordinatorTests
 {
-    private static Settings DefaultMode() => new() { PromptSelectionMode = SelectionModes.Default };
+    private static AppConfig DefaultMode() => AppConfig.CreateDefault();
+
+    private static AppConfig Popup()
+    {
+        var config = AppConfig.CreateDefault();
+        config.Shortcuts.MainShortcutBehavior = MainShortcutBehavior.Popup;
+        return config;
+    }
 
     private static (OperationCoordinator, FakeClipboard, FakeProvider, FakeUi) Create(
-        Func<FakeClipboard, CaptureResult>? capture = null, object? initial = null, Settings? settings = null)
+        Func<FakeClipboard, CaptureResult>? capture = null, object? initial = null, AppConfig? settings = null)
     {
         var clipboard = new FakeClipboard(initial ?? "OLD");
         var provider = new FakeProvider();
@@ -191,8 +198,8 @@ public class OperationCoordinatorTests
     [Fact]
     public async Task Cancelled_popup_sends_nothing()
     {
-        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"), settings: new Settings { PromptSelectionMode = SelectionModes.Popup });
-        ui.LevelChoice = null;
+        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"), settings: Popup());
+        ui.ModeChoice = null;
 
         await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
 
@@ -200,7 +207,7 @@ public class OperationCoordinatorTests
         Assert.Empty(provider.Inputs);
     }
 
-    private static (OperationCoordinator, FakeClipboard, FakeProvider, FakeUi, FakeEnvironment) CreateWithPaste(Settings? settings = null)
+    private static (OperationCoordinator, FakeClipboard, FakeProvider, FakeUi, FakeEnvironment) CreateWithPaste(AppConfig? settings = null)
     {
         var clipboard = new FakeClipboard("OLD");
         var provider = new FakeProvider();
@@ -227,7 +234,7 @@ public class OperationCoordinatorTests
     }
 
     [Fact]
-    public async Task Rewrite_copied_text_never_pastes()
+    public async Task Rewrite_clipboard_never_pastes()
     {
         var (coordinator, clipboard, _, _, env) = CreateWithPaste();
         clipboard.Copy("copied");
@@ -242,7 +249,7 @@ public class OperationCoordinatorTests
     public async Task Paste_can_be_turned_off()
     {
         var settings = DefaultMode();
-        settings.PasteResult = false;
+        settings.Capture.PasteResult = false;
         var (coordinator, clipboard, _, ui, env) = CreateWithPaste(settings);
 
         await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
@@ -365,24 +372,277 @@ public class OperationCoordinatorTests
     [Fact]
     public async Task Default_settings_improve_the_text_without_asking()
     {
-        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"), settings: new Settings());
+        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"), settings: AppConfig.CreateDefault());
 
         await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
 
         Assert.Equal(0, ui.ChooseCalls);
-        Assert.Equal([new Settings().PromptLevelB], provider.Prompts);
+        Assert.Equal([DefaultModes.ImprovePrompt], provider.Prompts);
     }
 
     [Fact]
     public async Task Declined_size_warning_sends_nothing()
     {
         var settings = DefaultMode();
-        settings.CharCountThreshold = 3;
+        settings.Capture.CharacterLimit = 3;
         var (coordinator, _, provider, ui) = Create(c => Captured(c, "too long"), settings: settings);
         ui.ConfirmLong = false;
 
         await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
 
         Assert.Empty(provider.Inputs);
+    }
+
+    // ---------------- Modes ----------------
+
+    [Fact]
+    public async Task A_mode_shortcut_uses_its_mode_without_the_popup()
+    {
+        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"), settings: Popup());
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, DefaultModes.ProfessionalId));
+
+        Assert.Equal(0, ui.ChooseCalls);
+        Assert.Equal([DefaultModes.ProfessionalPrompt], provider.Prompts);
+    }
+
+    [Fact]
+    public async Task A_mode_that_no_longer_exists_falls_back_to_the_default_mode()
+    {
+        var (coordinator, _, provider, _) = Create(c => Captured(c, "NEW"));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, "m-gone00"));
+
+        Assert.Equal([DefaultModes.ImprovePrompt], provider.Prompts);
+    }
+
+    [Fact]
+    public async Task The_popup_offers_every_mode_with_its_provider_and_uses_the_chosen_one()
+    {
+        var config = Popup();
+        config.Modes.Add(new Mode { Id = "m-abc123", Name = "Translate", Prompt = "Translate.", Provider = ProviderIds.Gemini, Thinking = ThinkingLevel.Low });
+        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"), settings: config);
+        ui.ModeChoice = "m-abc123";
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Clipboard));
+
+        Assert.Equal(5, ui.OfferedModes.Count);
+        var translate = ui.OfferedModes[^1];
+        Assert.Equal("Translate", translate.Name);
+        Assert.Equal($"Gemini · {ProviderSettings.DefaultGeminiModel} · thinking low", translate.ProviderLabel);
+        Assert.Equal(["Translate."], provider.Prompts);
+        Assert.Equal(new RewriteSetup(ProviderIds.Gemini, ProviderSettings.DefaultGeminiModel, ThinkingLevel.Low), provider.Requests[0].Setup);
+    }
+
+    [Fact]
+    public async Task A_mode_without_provider_or_model_uses_the_defaults()
+    {
+        var config = DefaultMode();
+        config.Providers.Default = ProviderIds.Anthropic;
+        config.Providers.ClaudeApi.Model = "claude-opus-5-5";
+        var (coordinator, _, provider, _) = Create(c => Captured(c, "NEW"), settings: config);
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal(new RewriteSetup(ProviderIds.Anthropic, "claude-opus-5-5", ThinkingLevel.Default), provider.Requests[0].Setup);
+    }
+
+    [Fact]
+    public async Task Thinking_off_on_a_CLI_is_sent_as_default()
+    {
+        var config = DefaultMode();
+        config.DefaultMode.Provider = ProviderIds.ClaudeCli;
+        config.DefaultMode.Thinking = ThinkingLevel.Off;
+        var (coordinator, _, provider, _) = Create(c => Captured(c, "NEW"), settings: config);
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal(ThinkingLevel.Default, provider.Requests[0].Setup.Thinking);
+    }
+
+    // ---------------- Never a partial result (§3.3) ----------------
+
+    [Fact]
+    public async Task A_text_too_long_for_the_model_is_not_sent()
+    {
+        var (coordinator, clipboard, provider, ui, env) = CreateWithPaste();
+        provider.ContextLimit = r => new ContextLimit("tiny-model", Tokens: 50);
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Empty(provider.Inputs);
+        Assert.Equal("new", clipboard.Text);
+        Assert.Equal(0, clipboard.Writes);
+        Assert.Empty(env.Pastes);
+        var warning = Assert.Single(ui.TooLongWarnings);
+        Assert.Contains("too long for tiny-model", warning);
+        Assert.Contains("Nothing was changed", warning);
+        Assert.Equal(0, ui.Busy);
+    }
+
+    [Fact]
+    public async Task A_text_that_fits_is_sent()
+    {
+        var (coordinator, _, provider, ui) = Create(c => Captured(c, "NEW"));
+        provider.ContextLimit = _ => new ContextLimit("big-model", Tokens: 100_000);
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal(["NEW"], provider.Inputs);
+        Assert.Empty(ui.TooLongWarnings);
+    }
+
+    [Fact]
+    public async Task An_incomplete_response_changes_nothing()
+    {
+        var (coordinator, clipboard, provider, ui, env) = CreateWithPaste();
+        provider.Behavior = (_, _) => Task.FromResult(LlmResult.Fail(LlmFailure.Incomplete, ProviderParsers.SawPartOfText));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal(0, clipboard.Writes);
+        Assert.Empty(env.Pastes);
+        Assert.Null(coordinator.LastResult);
+        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Error && n.Message.Contains("Nothing was changed"));
+    }
+
+    private static string LongText => string.Join(" ", Enumerable.Repeat("word", 120)); // 599 characters
+
+    private static (OperationCoordinator, FakeClipboard, FakeProvider, FakeUi, FakeEnvironment) CreateWithLongSelection(
+        string output, AppConfig? config = null)
+    {
+        var clipboard = new FakeClipboard("OLD");
+        var provider = new FakeProvider { Behavior = (_, _) => Task.FromResult(LlmResult.Ok(output)) };
+        var ui = new FakeUi();
+        var env = new FakeEnvironment();
+        var source = env.Foreground!.Window;
+        var capture = new FakeCapture(() =>
+            new CaptureResult(CaptureFailure.None, LongText, clipboard.Copy(LongText), source, "Code - Insiders"));
+        var c = config ?? DefaultMode();
+        var paster = new ResultPaster(env, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+        return (new OperationCoordinator(clipboard, capture, provider, ui, () => c, paster), clipboard, provider, ui, env);
+    }
+
+    [Fact]
+    public async Task A_much_shorter_result_is_neither_copied_nor_pasted_without_asking()
+    {
+        var (coordinator, clipboard, _, ui, env) = CreateWithLongSelection("Short.");
+        ui.LengthAnswer = LengthDecision.Discard;
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        var (check, canPaste) = Assert.Single(ui.LengthQuestions);
+        Assert.True(check.IsShorter);
+        Assert.True(canPaste);
+        Assert.Equal(LongText, clipboard.Text);
+        Assert.Equal(0, clipboard.Writes);
+        Assert.Empty(env.Pastes);
+        Assert.Equal("Short.", coordinator.LastResult); // still available on request
+        Assert.Contains(ui.Notifications, n => n.Message.Contains("Copy last result"));
+    }
+
+    [Fact]
+    public async Task Copy_only_copies_a_suspicious_result_without_pasting()
+    {
+        var (coordinator, clipboard, _, ui, env) = CreateWithLongSelection("Short.");
+        ui.LengthAnswer = LengthDecision.CopyOnly;
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal("Short.", clipboard.Text);
+        Assert.Empty(env.Pastes);
+    }
+
+    [Fact]
+    public async Task Paste_anyway_pastes_a_suspicious_result()
+    {
+        var (coordinator, clipboard, _, ui, env) = CreateWithLongSelection("Short.");
+        ui.LengthAnswer = LengthDecision.Paste;
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal("Short.", clipboard.Text);
+        Assert.Single(env.Pastes);
+    }
+
+    [Fact]
+    public async Task Paste_anyway_after_a_click_or_key_press_during_the_question_only_copies()
+    {
+        var (coordinator, clipboard, _, ui, env) = CreateWithLongSelection("Short.");
+        ui.LengthAnswer = LengthDecision.Paste;
+        ui.WhileAskingAboutLength = () => env.UserInput!(); // typed in the source app while the question was open
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.True(Assert.Single(ui.LengthQuestions).CanPaste);
+        Assert.Equal("Short.", clipboard.Text);
+        Assert.Empty(env.Pastes);
+        Assert.Contains(ui.Notifications, n => n.Message.StartsWith("Result copied, not pasted: you clicked or typed while the question was open",
+            StringComparison.Ordinal) && n.Message.Contains("Ctrl+V", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Paste_anyway_without_input_during_the_question_pastes_through_the_first_watch()
+    {
+        var (coordinator, _, _, ui, env) = CreateWithLongSelection("Short.");
+        ui.LengthAnswer = LengthDecision.Paste;
+        var watched = new List<Action?>();
+        ui.WhileAskingAboutLength = () => watched.Add(env.UserInput);
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.NotNull(Assert.Single(watched)); // the watch from before the question was still on
+        Assert.Single(env.Pastes);
+    }
+
+    [Theory]
+    [InlineData(100u, 100u, false)] // a click on CopyFixPaste's own window
+    [InlineData(200u, 100u, true)]
+    [InlineData(0u, 100u, true)]    // unknown window: counts
+    public void Only_clicks_outside_CopyFixPaste_count_as_user_input(uint windowProcess, uint self, bool counts)
+    {
+        Assert.Equal(counts, CopyFixPaste.Services.InputWatcher.CountsAsUserInput(windowProcess, self));
+    }
+
+    [Fact]
+    public async Task After_user_input_the_length_question_offers_no_paste()
+    {
+        var (coordinator, _, provider, ui, env) = CreateWithLongSelection("Short.");
+        provider.Behavior = (_, _) =>
+        {
+            env.UserInput!();
+            return Task.FromResult(LlmResult.Ok("Short."));
+        };
+        ui.LengthAnswer = LengthDecision.Paste;
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.False(Assert.Single(ui.LengthQuestions).CanPaste);
+        Assert.Empty(env.Pastes);
+    }
+
+    [Fact]
+    public async Task A_mode_with_any_expected_length_is_not_checked()
+    {
+        var config = DefaultMode();
+        config.DefaultMode.ExpectedLength = ExpectedLength.Any;
+        var (coordinator, clipboard, _, ui, env) = CreateWithLongSelection("Short.", config);
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Empty(ui.LengthQuestions);
+        Assert.Equal("Short.", clipboard.Text);
+        Assert.Single(env.Pastes);
+    }
+
+    [Fact]
+    public async Task A_result_of_similar_length_is_used_without_asking()
+    {
+        var (coordinator, clipboard, _, ui, _) = CreateWithLongSelection(LongText.Replace("word", "Word", StringComparison.Ordinal));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Empty(ui.LengthQuestions);
+        Assert.StartsWith("Word", clipboard.Text);
     }
 }

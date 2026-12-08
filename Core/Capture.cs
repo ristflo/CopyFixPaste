@@ -38,11 +38,11 @@ internal sealed record CaptureResult(
     {
         CaptureFailure.NoForegroundWindow => "No active window. Nothing was sent.",
         CaptureFailure.OwnWindow => "Switch to the app with your text first.",
-        CaptureFailure.TerminalBlocked => "Terminal detected, so no copy keystroke was sent. Copy the text, then use Rewrite copied text.",
-        CaptureFailure.ElevatedTarget => "That window runs as administrator. Copy the text, then use Rewrite copied text.",
+        CaptureFailure.TerminalBlocked => "Terminal detected, so no copy keystroke was sent. Copy the text, then use Rewrite clipboard.",
+        CaptureFailure.ElevatedTarget => "That window runs as administrator. Copy the text, then use Rewrite clipboard.",
         CaptureFailure.KeysHeld => "Release the shortcut keys and try again.",
         CaptureFailure.FocusChanged => "Focus changed during capture. Nothing was sent.",
-        CaptureFailure.InputBlocked => "Windows blocked the copy keystroke. Copy the text, then use Rewrite copied text.",
+        CaptureFailure.InputBlocked => "Windows blocked the copy keystroke. Copy the text, then use Rewrite clipboard.",
         CaptureFailure.Timeout when TargetElevationUnknown =>
             "The app copied nothing: no selection, or the window ignores input from normal apps.",
         CaptureFailure.Timeout => "The app copied nothing. Select text first.",
@@ -56,5 +56,5 @@ internal sealed record CaptureResult(
 
 internal interface ISelectionCapture
 {
-    Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, Settings settings, CancellationToken cancellationToken);
+    Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken cancellationToken);
 }

@@ -41,12 +41,12 @@ internal sealed class SelectionCapturer : ISelectionCapture
         TerminalWindowClasses.Contains(fg.WindowClass, StringComparer.OrdinalIgnoreCase) ||
         noCopyKeystrokeApps.Any(app => string.Equals(StripExe(app), fg.ProcessName, StringComparison.OrdinalIgnoreCase));
 
-    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, Settings settings, CancellationToken ct)
+    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken ct)
     {
         var fg = _env.GetForeground();
         if (fg is null || fg.Window == IntPtr.Zero) return CaptureResult.Fail(CaptureFailure.NoForegroundWindow);
         if (fg.ProcessId == _env.SelfProcessId) return CaptureResult.Fail(CaptureFailure.OwnWindow, fg.Window);
-        if (IsTerminal(fg, settings.NoCopyKeystrokeApps)) return CaptureResult.Fail(CaptureFailure.TerminalBlocked, fg.Window);
+        if (IsTerminal(fg, settings.NoKeystrokeApps)) return CaptureResult.Fail(CaptureFailure.TerminalBlocked, fg.Window);
         if (fg.IsElevated == true && !_env.SelfIsElevated) return CaptureResult.Fail(CaptureFailure.ElevatedTarget, fg.Window);
 
         // Wait for the physical trigger keys to be released, so the target sees plain Ctrl+C

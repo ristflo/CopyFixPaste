@@ -29,7 +29,7 @@ internal interface IResultPaster
     /// Pastes the clipboard over the original selection if that is still safe. <paramref name="clipboardHoldsResult"/>
     /// is checked immediately before the paste keystroke.
     /// </summary>
-    Task<PasteOutcome> PasteAsync(CaptureResult capture, Settings settings, IPasteWatch watch, Func<bool> clipboardHoldsResult,
+    Task<PasteOutcome> PasteAsync(CaptureResult capture, CaptureSettings settings, IPasteWatch watch, Func<bool> clipboardHoldsResult,
         CancellationToken ct);
 }
 
@@ -58,13 +58,13 @@ internal sealed class ResultPaster : IResultPaster
 
     public IPasteWatch BeginWatch() => new Watch(_env);
 
-    public async Task<PasteOutcome> PasteAsync(CaptureResult capture, Settings settings, IPasteWatch watch,
+    public async Task<PasteOutcome> PasteAsync(CaptureResult capture, CaptureSettings settings, IPasteWatch watch,
         Func<bool> clipboardHoldsResult, CancellationToken ct)
     {
         if (watch.UserActed) return PasteOutcome.UserActed;
         if (capture.SourceWindow == IntPtr.Zero) return PasteOutcome.FocusChanged;
 
-        // After the level popup closes, bring the source window back to the front.
+        // After the mode popup closes, bring the source window back to the front.
         if (_env.ForegroundWindow != capture.SourceWindow)
         {
             _env.ActivateWindow(capture.SourceWindow);

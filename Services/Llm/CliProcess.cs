@@ -7,7 +7,15 @@ namespace CopyFixPaste.Services.Llm;
 
 internal sealed record ResolvedCli(string Path, bool IsShellShim);
 
-internal enum CliOutcome { Exited, TimedOut, Cancelled, StartFailed }
+internal enum CliOutcome
+{
+    Exited,
+    TimedOut,
+    Cancelled,
+    StartFailed,
+    /// <summary>Windows refused the command line as too long (error 206); nothing ran.</summary>
+    CommandTooLong,
+}
 
 internal sealed record CliRun(CliOutcome Outcome, int ExitCode = -1, string Stdout = "", string Stderr = "");
 
@@ -21,6 +29,49 @@ internal delegate Task<CliRun> CliRunner(ResolvedCli cli, IReadOnlyList<string> 
 /// </summary>
 internal static class CliProcess
 {
+    /// <summary>
+    /// The longest command line CopyFixPaste starts. Windows allows 32,767 characters with the program's path; the
+    /// rest is a margin.
+    /// </summary>
+    public const int MaxCommandLine = 32_000;
+
+    /// <summary>The detail of a rewrite refused because its text would make the command line too long.</summary>
+    public const string TooLongForCommandLine = "the text is too long for a command line";
+
+    /// <summary>
+    /// How long <paramref name="argument"/> gets on the command line, quoted and escaped as .NET's
+    /// <see cref="ProcessStartInfo.ArgumentList"/> writes it: wrapped in quotes when empty or holding white space or
+    /// a quote; each quote escaped with a backslash; a run of backslashes doubled before a quote or at the end.
+    /// </summary>
+    public static int EscapedLength(string argument)
+    {
+        if (argument.Length > 0 && !argument.Any(c => char.IsWhiteSpace(c) || c == '"')) return argument.Length;
+
+        int length = 2; // the quotes around it
+        for (int i = 0; i < argument.Length; i++)
+        {
+            char c = argument[i];
+            if (c == '\\')
+            {
+                int run = 1;
+                while (i + 1 < argument.Length && argument[i + 1] == '\\')
+                {
+                    run++;
+                    i++;
+                }
+                bool beforeQuoteOrEnd = i + 1 == argument.Length || argument[i + 1] == '"';
+                length += beforeQuoteOrEnd ? run * 2 : run;
+                continue;
+            }
+            length += c == '"' ? 2 : 1;
+        }
+        return length;
+    }
+
+    /// <summary>The whole command line for <paramref name="program"/> and <paramref name="args"/>, as Windows gets it.</summary>
+    public static int CommandLineLength(string program, IReadOnlyList<string> args) =>
+        EscapedLength(program) + args.Sum(arg => 1 + EscapedLength(arg));
+
     /// <summary>
     /// Finds <paramref name="name"/> (.exe, .cmd or .bat). Besides this process's PATH, the current user and
     /// machine PATH from the registry are searched, because a tray app started from Explorer can carry a
@@ -95,6 +146,10 @@ internal static class CliProcess
             {
                 process = Process.Start(psi);
             }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == ErrorFilenameExceedsRange)
+            {
+                return new CliRun(CliOutcome.CommandTooLong);
+            }
             catch (System.ComponentModel.Win32Exception)
             {
                 return new CliRun(CliOutcome.StartFailed);
@@ -159,6 +214,9 @@ internal static class CliProcess
         }
     }
 
+    /// <summary>ERROR_FILENAME_EXCED_RANGE: what CreateProcess says to a command line over 32,767 characters.</summary>
+    private const int ErrorFilenameExceedsRange = 206;
+
     /// <summary>Asks the CLI for its version, for Settings' "Check connection".</summary>
     public static async Task<ConnectionCheckResult> CheckVersionAsync(CliRunner run, ResolvedCli cli, CancellationToken ct)
     {
@@ -202,7 +260,7 @@ internal static class CliProcess
             {
                 sb.Append(' ');
                 if (a.Length == 0) sb.Append("\"\"");
-                else if (Settings.IsSafeCliToken(a)) sb.Append(a);
+                else if (AppConfig.IsSafeCliToken(a)) sb.Append(a);
                 else return null;
             }
             sb.Append('"');

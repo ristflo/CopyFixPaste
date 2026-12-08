@@ -4,7 +4,7 @@ using CopyFixPaste.Core;
 namespace CopyFixPaste.Services.Llm;
 
 /// <summary>
-/// Dispatches to the provider selected in settings. Each API provider reads only its own credential,
+/// Dispatches a rewrite to the provider of its mode. Each API provider reads only its own credential,
 /// so switching providers can never send one provider's key to another.
 /// </summary>
 internal sealed class ProviderRouter : ITextProvider
@@ -36,12 +36,15 @@ internal sealed class ProviderRouter : ITextProvider
         ConnectCallback = LocalhostConnector.ConnectAsync,
     });
 
-    public async Task<LlmResult> ProcessAsync(string text, string promptTemplate, Settings settings, CancellationToken ct)
+    public async Task<LlmResult> ProcessAsync(RewriteRequest request, ProviderSettings providers, CancellationToken ct)
     {
         try
         {
-            var result = await SendAsync(PromptFormat.SystemPrompt(promptTemplate), PromptFormat.UserMessage(text), settings, ct);
-            return result.IsSuccess ? ProviderParsers.NonEmpty(PromptFormat.Unwrap(result.Text!)) : result;
+            var result = await SendAsync(request, PromptFormat.SystemPrompt(request.Prompt), PromptFormat.UserMessage(request.Text),
+                providers, ct);
+            if (!result.IsSuccess) return result;
+            var unwrapped = ProviderParsers.NonEmpty(PromptFormat.Unwrap(result.Text!));
+            return unwrapped.IsSuccess ? unwrapped with { Usage = result.Usage } : unwrapped;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -54,61 +57,103 @@ internal sealed class ProviderRouter : ITextProvider
         }
     }
 
-    private async Task<LlmResult> SendAsync(string systemPrompt, string userMessage, Settings settings, CancellationToken ct)
+    private async Task<LlmResult> SendAsync(RewriteRequest request, string systemPrompt, string userMessage, ProviderSettings providers,
+        CancellationToken ct)
     {
-        switch (settings.LlmProvider)
+        var setup = request.Setup;
+        switch (setup.Provider)
         {
-            case Providers.Local:
-                return await _local.ProcessAsync(systemPrompt, userMessage, settings.LocalUrl, settings.LocalModel, ct);
-            case Providers.Gemini:
+            case ProviderIds.Local:
+                return await _local.ProcessAsync(request, providers.Local.Url, ct);
+            case ProviderIds.Gemini:
             {
                 var key = _credentials.Get(CredentialIds.Gemini);
                 if (string.IsNullOrWhiteSpace(key)) return LlmResult.Fail(LlmFailure.MissingCredential, "Gemini");
-                return await _gemini.ProcessAsync(systemPrompt, userMessage, settings.GeminiModel, key, ct);
+                return await _gemini.ProcessAsync(systemPrompt, userMessage, setup.Model, setup.Thinking, key, ct);
             }
-            case Providers.Anthropic:
+            case ProviderIds.Anthropic:
             {
                 var key = _credentials.Get(CredentialIds.Anthropic);
                 if (string.IsNullOrWhiteSpace(key)) return LlmResult.Fail(LlmFailure.MissingCredential, "Claude API");
-                return await _anthropic.ProcessAsync(systemPrompt, userMessage, settings.AnthropicModel, key, ct);
+                return await _anthropic.ProcessAsync(systemPrompt, userMessage, setup.Model, setup.Thinking, key, ct);
             }
-            case Providers.ClaudeCli:
-                return await _cli.ProcessAsync(systemPrompt, userMessage, settings, ct);
-            case Providers.AntigravityCli:
-                return await _agy.ProcessAsync(systemPrompt, userMessage, settings, ct);
+            case ProviderIds.ClaudeCli:
+                return await _cli.ProcessAsync(systemPrompt, userMessage, providers.ClaudeCli.Path, setup.Model, setup.Thinking, ct);
+            case ProviderIds.AntigravityCli:
+                return await _agy.ProcessAsync(systemPrompt, userMessage, providers.AntigravityCli.Path, setup.Model, setup.Thinking, ct);
             default:
                 return LlmResult.Fail(LlmFailure.NotConfigured, "unknown provider");
         }
     }
 
     /// <summary>
-    /// Settings "Check connection": validates the selected provider and model. <paramref name="apiKeyOverride"/>
-    /// lets the user test a key typed into Settings before saving it.
+    /// What the model of a rewrite can take. A local server is asked; the APIs' limits are known per model. For the
+    /// Claude CLI with its own default model the smaller 200K context is assumed, and its answers stop at the CLI's
+    /// own output cap. The Antigravity CLI's limit is the command line's, less what escaping this text adds.
     /// </summary>
-    public async Task<ConnectionCheckResult> CheckAsync(Settings settings, string? apiKeyOverride, CancellationToken ct)
+    public async Task<ContextLimit?> GetContextLimitAsync(RewriteRequest request, ProviderSettings providers, CancellationToken ct)
+    {
+        var setup = request.Setup;
+        try
+        {
+            return setup.Provider switch
+            {
+                ProviderIds.Local => await _local.GetContextLimitAsync(providers.Local.Url, setup.Model, ct),
+                ProviderIds.Gemini => new ContextLimit(setup.Model, Tokens: GeminiProvider.ContextTokens),
+                ProviderIds.Anthropic => AnthropicProvider.ContextLimitFor(setup.Model) with
+                {
+                    ThinkingReserve = AnthropicProvider.ThinkingReserve(setup.Thinking),
+                },
+                ProviderIds.ClaudeCli => setup.Model.Length > 0
+                    ? AnthropicProvider.ContextLimitFor(setup.Model) with { MaxOutputTokens = ClaudeCliProvider.MaxOutputTokens }
+                    : new ContextLimit("the Claude CLI's default model", Tokens: 200_000, MaxOutputTokens: ClaudeCliProvider.MaxOutputTokens),
+                ProviderIds.AntigravityCli => new ContextLimit(setup.Model.Length > 0 ? setup.Model : "the Antigravity CLI",
+                    Characters: AntigravityCliProvider.MaxPromptLength - AntigravityCliProvider.EscapeOverhead(
+                        AntigravityCliProvider.Prompt(PromptFormat.SystemPrompt(request.Prompt), PromptFormat.UserMessage(request.Text)))),
+                _ => null,
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // An unknown limit only means the response is checked instead.
+            Diagnostics.Error("context", ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Settings "Check connection" for one provider and its model. <paramref name="apiKeyOverride"/> lets the user
+    /// test a key typed into Settings before saving it.
+    /// </summary>
+    public async Task<ConnectionCheckResult> CheckAsync(string provider, ProviderSettings providers, string? apiKeyOverride,
+        CancellationToken ct)
     {
         try
         {
-            switch (settings.LlmProvider)
+            switch (provider)
             {
-                case Providers.Local:
-                    return await _local.CheckAsync(settings.LocalUrl, settings.LocalModel, ct);
-                case Providers.Gemini:
+                case ProviderIds.Local:
+                    return await _local.CheckAsync(providers.Local.Url, providers.Local.Model, ct);
+                case ProviderIds.Gemini:
                 {
                     var key = Coalesce(apiKeyOverride, _credentials.Get(CredentialIds.Gemini));
                     if (key is null) return new(false, "No Gemini API key entered or saved.");
-                    return await _gemini.CheckAsync(settings.GeminiModel, key, ct);
+                    return await _gemini.CheckAsync(providers.Gemini.Model, key, ct);
                 }
-                case Providers.Anthropic:
+                case ProviderIds.Anthropic:
                 {
                     var key = Coalesce(apiKeyOverride, _credentials.Get(CredentialIds.Anthropic));
                     if (key is null) return new(false, "No Claude API key entered or saved.");
-                    return await _anthropic.CheckAsync(settings.AnthropicModel, key, ct);
+                    return await _anthropic.CheckAsync(providers.ClaudeApi.Model, key, ct);
                 }
-                case Providers.ClaudeCli:
-                    return await _cli.CheckAsync(settings, ct);
-                case Providers.AntigravityCli:
-                    return await _agy.CheckAsync(settings, ct);
+                case ProviderIds.ClaudeCli:
+                    return await _cli.CheckAsync(providers.ClaudeCli.Path, ct);
+                case ProviderIds.AntigravityCli:
+                    return await _agy.CheckAsync(providers.AntigravityCli.Path, ct);
                 default:
                     return new(false, "Choose a provider.");
             }
@@ -121,6 +166,20 @@ internal sealed class ProviderRouter : ITextProvider
         {
             Diagnostics.Error("check", ex);
             return new(false, "The check failed unexpectedly.");
+        }
+    }
+
+    /// <summary>The models a local server has running, for the model list in Settings. Only reads.</summary>
+    public async Task<IReadOnlyList<string>> ListLocalModelsAsync(string serverUrl, CancellationToken ct)
+    {
+        try
+        {
+            return await _local.ListRunningAsync(serverUrl, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Diagnostics.Error("models", ex);
+            return [];
         }
     }
 

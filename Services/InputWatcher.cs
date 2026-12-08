@@ -5,7 +5,9 @@ namespace CopyFixPaste.Services;
 
 /// <summary>
 /// Low-level keyboard and mouse hooks on a dedicated thread with its own message loop, so a busy UI
-/// thread can never delay the user's input.
+/// thread can never delay the user's input. Every key press counts; a click counts unless it lands on one of
+/// CopyFixPaste's own windows (the length question, the mode popup, Settings), which never move the caret in the
+/// source app. A click in Settings takes the focus, which the paste's own focus check catches.
 /// </summary>
 internal sealed class InputWatcher : IDisposable
 {
@@ -24,6 +26,8 @@ internal sealed class InputWatcher : IDisposable
     // Offsets of the flags field; reading it directly avoids marshalling the whole struct for every event.
     private static readonly int KeyboardFlagsOffset = (int)Marshal.OffsetOf<KBDLLHOOKSTRUCT>(nameof(KBDLLHOOKSTRUCT.flags));
     private static readonly int MouseFlagsOffset = (int)Marshal.OffsetOf<MSLLHOOKSTRUCT>(nameof(MSLLHOOKSTRUCT.flags));
+    private static readonly int MousePointOffset = (int)Marshal.OffsetOf<MSLLHOOKSTRUCT>(nameof(MSLLHOOKSTRUCT.pt));
+    private static readonly uint SelfProcessId = (uint)Environment.ProcessId;
 
     public InputWatcher(Action onUserInput)
     {
@@ -82,12 +86,25 @@ internal sealed class InputWatcher : IDisposable
     {
         if (code >= 0 && !_signalled &&
             wParam is (WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN) &&
-            ((uint)Marshal.ReadInt32(lParam, MouseFlagsOffset) & LLMHF_INJECTED) == 0)
+            ((uint)Marshal.ReadInt32(lParam, MouseFlagsOffset) & LLMHF_INJECTED) == 0 &&
+            CountsAsUserInput(ProcessAt(lParam), SelfProcessId))
         {
             Signal();
         }
         return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
     }
+
+    /// <summary>The process of the window under the click; 0 when unknown. Two cheap calls, fine in a low-level hook.</summary>
+    private static uint ProcessAt(IntPtr lParam)
+    {
+        var point = new POINT { X = Marshal.ReadInt32(lParam, MousePointOffset), Y = Marshal.ReadInt32(lParam, MousePointOffset + 4) };
+        var window = WindowFromPoint(point);
+        return window != IntPtr.Zero && GetWindowThreadProcessId(window, out uint processId) != 0 ? processId : 0;
+    }
+
+    /// <summary>A click counts unless it is on a window of this process. An unknown window (0) counts, to be safe.</summary>
+    internal static bool CountsAsUserInput(uint windowProcessId, uint selfProcessId) =>
+        windowProcessId == 0 || windowProcessId != selfProcessId;
 
     private void Signal()
     {

@@ -19,13 +19,13 @@ public class ResultPasterTests
     private static ResultPaster Paster(FakeEnvironment env) =>
         new(env, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100), new FakeTime());
 
-    private static async Task<PasteOutcome> Paste(FakeEnvironment env, Settings? settings = null, Func<bool>? clipboardOk = null,
+    private static async Task<PasteOutcome> Paste(FakeEnvironment env, CaptureSettings? settings = null, Func<bool>? clipboardOk = null,
         Action? whileWaiting = null)
     {
         var paster = Paster(env);
         using var watch = paster.BeginWatch();
         whileWaiting?.Invoke();
-        return await paster.PasteAsync(Capture(), settings ?? new Settings(), watch, clipboardOk ?? (() => true), CancellationToken.None);
+        return await paster.PasteAsync(Capture(), settings ?? new CaptureSettings(), watch, clipboardOk ?? (() => true), CancellationToken.None);
     }
 
     [Fact]
@@ -41,7 +41,7 @@ public class ResultPasterTests
     public async Task Ctrl_insert_users_get_shift_insert()
     {
         var env = Env();
-        await Paste(env, new Settings { CopyKeystroke = CopyKeystrokes.CtrlInsert });
+        await Paste(env, new CaptureSettings { CopyKeystroke = CopyKeystrokes.CtrlInsert });
         Assert.Equal([KeystrokeStyle.Insert], env.Pastes);
     }
 

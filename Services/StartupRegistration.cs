@@ -23,17 +23,16 @@ internal sealed class StartupRegistration(RegistryKey root, string exePath)
     /// True when this copy of the app starts at sign-in: the Run entry points to it and the user has not
     /// turned it off in Windows' Startup apps. An entry for a copy elsewhere (the exe was moved) is false.
     /// </summary>
-    public bool IsEnabled
+    public bool IsEnabled => PointsHere && !TurnedOffInWindows();
+
+    /// <summary>True when the Run entry starts this copy, whether or not Startup apps turned it off.</summary>
+    public bool PointsHere
     {
         get
         {
             using var run = root.OpenSubKey(RunKey);
-            if (run?.GetValue(ValueName) is not string command ||
-                !string.Equals(command.Trim(), Command, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-            return !TurnedOffInWindows();
+            return run?.GetValue(ValueName) is string command &&
+                   string.Equals(command.Trim(), Command, StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -52,6 +51,16 @@ internal sealed class StartupRegistration(RegistryKey root, string exePath)
             using var run = root.OpenSubKey(RunKey, writable: true);
             run?.DeleteValue(ValueName, throwOnMissingValue: false);
         }
+    }
+
+    /// <summary>
+    /// Points the Run entry at this copy and leaves the Startup apps state as it is: a moved entry that the user turned
+    /// off in Windows stays off.
+    /// </summary>
+    public void Retarget()
+    {
+        using var run = root.CreateSubKey(RunKey);
+        run.SetValue(ValueName, Command, RegistryValueKind.String);
     }
 
     /// <summary>Startup apps stores 12 bytes per entry; an odd first byte means the user turned it off.</summary>

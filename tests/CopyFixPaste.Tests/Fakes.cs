@@ -11,8 +11,8 @@ internal static class TestSetup
     [ModuleInitializer]
     internal static void Init()
     {
-        // Keep test diagnostics out of the real %LOCALAPPDATA%.
-        Diagnostics.LogDirectory = Path.Combine(Path.GetTempPath(), "CopyFixPaste.Tests", "logs");
+        // Keep test diagnostics out of the app's data folder.
+        Diagnostics.Initialize(Path.Combine(Path.GetTempPath(), "CopyFixPaste.Tests", "logs"));
     }
 }
 
@@ -176,7 +176,7 @@ internal sealed class FakeCapture(Func<CaptureResult> result) : ISelectionCaptur
 {
     public int Calls { get; private set; }
 
-    public Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, Settings settings, CancellationToken cancellationToken)
+    public Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken cancellationToken)
     {
         Calls++;
         return Task.FromResult(result());
@@ -187,33 +187,63 @@ internal sealed class FakeProvider : ITextProvider
 {
     public List<string> Inputs { get; } = [];
     public List<string> Prompts { get; } = [];
+    public List<RewriteRequest> Requests { get; } = [];
     public Func<string, CancellationToken, Task<LlmResult>> Behavior { get; set; } =
         (text, _) => Task.FromResult(LlmResult.Ok(text.ToUpperInvariant()));
 
-    public Task<LlmResult> ProcessAsync(string text, string promptTemplate, Settings settings, CancellationToken cancellationToken)
+    /// <summary>The model's limit as the pre-flight check sees it; null (the default) means unknown.</summary>
+    public Func<RewriteRequest, ContextLimit?> ContextLimit { get; set; } = _ => null;
+    public int ContextQueries { get; private set; }
+
+    public Task<LlmResult> ProcessAsync(RewriteRequest request, ProviderSettings providers, CancellationToken cancellationToken)
     {
         lock (Inputs)
         {
-            Inputs.Add(text);
-            Prompts.Add(promptTemplate);
+            Inputs.Add(request.Text);
+            Prompts.Add(request.Prompt);
+            Requests.Add(request);
         }
-        return Behavior(text, cancellationToken);
+        return Behavior(request.Text, cancellationToken);
+    }
+
+    public Task<ContextLimit?> GetContextLimitAsync(RewriteRequest request, ProviderSettings providers, CancellationToken cancellationToken)
+    {
+        ContextQueries++;
+        return Task.FromResult(ContextLimit(request));
     }
 }
 
 internal sealed class FakeUi : IOperationUi
 {
     public List<(string Message, NotificationKind Kind)> Notifications { get; } = [];
-    public string? LevelChoice { get; set; } = "A";
+    /// <summary>The mode the popup returns; null cancels it.</summary>
+    public string? ModeChoice { get; set; } = DefaultModes.GrammarId;
+    public IReadOnlyList<ModeChoice> OfferedModes { get; private set; } = [];
+    public List<string> TooLongWarnings { get; } = [];
+    public List<(LengthCheck Check, bool CanPaste)> LengthQuestions { get; } = [];
+    public LengthDecision LengthAnswer { get; set; } = LengthDecision.Discard;
     public bool ConfirmSend { get; set; } = true;
     public bool ConfirmLong { get; set; } = true;
     public int ConfirmSendCalls { get; private set; }
     public int ChooseCalls { get; private set; }
 
-    public Task<string?> ChooseLevelAsync(SendPreview preview, CancellationToken cancellationToken)
+    public Task<string?> ChooseModeAsync(SendPreview preview, IReadOnlyList<ModeChoice> modes, CancellationToken cancellationToken)
     {
         ChooseCalls++;
-        return Task.FromResult(LevelChoice);
+        OfferedModes = modes;
+        return Task.FromResult(ModeChoice);
+    }
+
+    public void WarnTooLong(string message) => TooLongWarnings.Add(message);
+
+    /// <summary>Runs while the length question is open, before it is answered: to model a click or key press then.</summary>
+    public Action? WhileAskingAboutLength { get; set; }
+
+    public Task<LengthDecision> AskAboutLengthAsync(LengthCheck check, bool canPaste, CancellationToken cancellationToken)
+    {
+        LengthQuestions.Add((check, canPaste));
+        WhileAskingAboutLength?.Invoke();
+        return Task.FromResult(LengthAnswer);
     }
 
     public Task<bool> ConfirmLongTextAsync(int length, int threshold, CancellationToken cancellationToken) => Task.FromResult(ConfirmLong);
@@ -240,9 +270,16 @@ internal sealed class FakeUi : IOperationUi
     /// <summary>The busy count when each notification was shown.</summary>
     public List<int> BusyAtNotify { get; } = [];
 
-    public void SetBusy(bool busy)
+    /// <summary>The estimate of each SetBusy(true).</summary>
+    public List<TimeSpan?> Estimates { get; } = [];
+
+    public void SetBusy(bool busy, TimeSpan? estimate = null)
     {
-        if (busy) BusyStarts++;
+        if (busy)
+        {
+            BusyStarts++;
+            Estimates.Add(estimate);
+        }
         Busy += busy ? 1 : -1;
     }
 }
@@ -274,4 +311,99 @@ internal sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> 
     {
         Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
     };
+}
+
+/// <summary>A wall clock that tests set and move, in UTC, for code that stamps or ages dates.</summary>
+internal sealed class ManualClock(DateTimeOffset now) : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = now;
+
+    public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+
+    public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+}
+
+/// <summary>Answers with <paramref name="respond"/> once <paramref name="gate"/> ends, whatever the cancellation says.</summary>
+internal sealed class GatedHandler(Task gate, Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        await gate.ConfigureAwait(false);
+        return respond(request);
+    }
+}
+
+/// <summary>
+/// A wall clock whose timers (and so <c>Task.Delay(…, clock)</c>) fire only when the test moves it with
+/// <see cref="Advance"/>. One-shot timers only, which is what <c>Task.Delay</c> creates.
+/// </summary>
+internal sealed class SteppedClock(DateTimeOffset now) : TimeProvider
+{
+    private readonly Lock _gate = new();
+    private readonly List<SteppedTimer> _timers = [];
+    private DateTimeOffset _now = now;
+
+    public override DateTimeOffset GetUtcNow()
+    {
+        lock (_gate) return _now;
+    }
+
+    public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+
+    /// <summary>Timers waiting to fire.</summary>
+    public int PendingTimers
+    {
+        get
+        {
+            lock (_gate) return _timers.Count(t => t.Due is not null);
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new SteppedTimer(this, callback, state);
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    /// <summary>Moves the clock and fires the timers that are due by then.</summary>
+    public void Advance(TimeSpan by)
+    {
+        List<SteppedTimer> due;
+        lock (_gate)
+        {
+            _now += by;
+            due = _timers.Where(t => t.Due <= _now).ToList();
+            foreach (var timer in due) timer.Due = null;
+        }
+        foreach (var timer in due) timer.Fire();
+    }
+
+    private sealed class SteppedTimer(SteppedClock clock, TimerCallback callback, object? state) : ITimer
+    {
+        public DateTimeOffset? Due { get; set; }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (clock._gate)
+            {
+                if (!clock._timers.Contains(this)) clock._timers.Add(this);
+                Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime;
+            }
+            return true;
+        }
+
+        public void Fire() => callback(state);
+
+        public void Dispose()
+        {
+            lock (clock._gate) clock._timers.Remove(this);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
 }

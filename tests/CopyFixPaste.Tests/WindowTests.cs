@@ -19,38 +19,34 @@ public class WindowTests
     private static readonly SendPreview Preview = new("Some text.", "Local model (running model)", "notepad", SourceUncertain: true);
 
     [Fact]
-    public void Settings_window_lists_every_level_and_provider() => OnUiThread(() =>
+    public void Mode_popup_has_one_button_per_mode_with_its_provider() => OnUiThread(() =>
     {
-        using var http = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
-        var credentials = new MemoryCredentialStore();
-        using var registry = new TestRegistry();
-        var window = new SettingsWindow(credentials, new ProviderRouter(credentials, http), _ => [],
-            new StartupRegistration(registry.Root, @"C:\Apps\CopyFixPaste.exe"));
+        ModeChoice[] modes =
+        [
+            new("grammar", "Grammar only", "Local model · running model"),
+            new("improve", "Improve text", "Claude API · claude-haiku-5-5 · thinking low"),
+            new("m-000001", "Gloss", "Gemini · gemini-3.8-flash"),
+        ];
+        var window = new PromptSelectionWindow(Preview, modes);
 
-        Assert.Equal(PromptLevels.All.Select(level => level.Label), Texts(window.cmbDefaultLevel));
-        Assert.Equal(PromptLevels.All.Select(level => level.Label),
-            new[] { window.lblPromptA, window.lblPromptB, window.lblPromptC, window.lblPromptD }.Select(label => (string)label.Content));
-        Assert.Equal([Providers.Local, Providers.ClaudeCli, Providers.AntigravityCli, Providers.Gemini, Providers.Anthropic], Tags(window.cmbProvider));
-        Assert.Equal(SelectionModes.All.Order(), Tags(window.cmbSelectionMode).Order());
-
-        // A new install starts with the documented defaults selected.
-        Assert.Equal(Settings.DefaultProvider, ((ComboBoxItem)window.cmbProvider.SelectedItem).Tag);
-        Assert.Equal(Settings.DefaultLevel, ((ComboBoxItem)window.cmbDefaultLevel.SelectedItem).Tag);
-        Assert.NotNull(window.Icon);
-        Assert.False(window.chkStartWithWindows.IsChecked);
-        Assert.Equal($"CopyFixPaste {AppInfo.Version}. Copyright © 2026 ristflo. Free software under the MIT License.", window.txtAbout.Text);
-        Assert.Equal(new Uri("https://github.com/ristflo/CopyFixPaste"), window.lnkRepository.NavigateUri);
+        var buttons = window.ModeButtons.Children.OfType<Button>().ToList();
+        Assert.Equal(modes.Select(mode => mode.Id), buttons.Select(button => (string)button.Tag));
+        var contents = buttons.Select(button => (StackPanel)button.Content).ToList();
+        Assert.Equal(modes.Select(mode => mode.ProviderLabel), contents.Select(panel => ((TextBlock)panel.Children[1]).Text));
+        // The digit, then the name with its first free letter underlined: G, I, and L for "Gloss".
+        Assert.Equal(["1  Grammar only", "2  Improve text", "3  Gloss"],
+            contents.Select(panel => new System.Windows.Documents.TextRange(((TextBlock)panel.Children[0]).ContentStart,
+                ((TextBlock)panel.Children[0]).ContentEnd).Text));
+        Assert.Equal(Visibility.Visible, window.UncertainText.Visibility);
     });
 
     [Fact]
-    public void Level_popup_has_one_button_per_level() => OnUiThread(() =>
+    public void Pointer_prompt_shows_its_message_and_buttons() => OnUiThread(() =>
     {
-        var window = new PromptSelectionWindow(Preview);
+        var window = new PointerPromptWindow("The result is much shorter.", ["Paste anyway", "Copy only", "Discard"]);
 
-        var buttons = window.LevelButtons.Children.OfType<Button>().ToList();
-        Assert.Equal(PromptLevels.All.Select(level => level.Id), buttons.Select(button => (string)button.Tag));
-        Assert.Equal(PromptLevels.All.Select(level => "_" + level.Label), buttons.Select(button => (string)button.Content));
-        Assert.Equal(Visibility.Visible, window.UncertainText.Visibility);
+        Assert.Equal("The result is much shorter.", window.MessageText.Text);
+        Assert.Equal(["Paste anyway", "Copy only", "Discard"], window.Buttons.Children.OfType<Button>().Select(button => (string)button.Content));
     });
 
     [Fact]
@@ -64,13 +60,32 @@ public class WindowTests
         Assert.NotNull(window.Icon);
     });
 
-    private static IEnumerable<string> Texts(ComboBox box) => box.Items.Cast<ComboBoxItem>().Select(item => (string)item.Content);
-
-    private static IEnumerable<string> Tags(ComboBox box) => box.Items.Cast<ComboBoxItem>().Select(item => (string)item.Tag);
-
-    /// <summary>WPF controls need a single-threaded apartment; xunit's own threads are not one.</summary>
-    private static void OnUiThread(Action test)
+    [Fact]
+    public void The_popup_preview_never_cuts_an_emoji_in_half()
     {
+        var text = new string('a', 299) + "😀" + "tail"; // the emoji's two halves are characters 300 and 301
+
+        Assert.Equal(new string('a', 299) + "…", PromptSelectionWindow.Preview(text));
+        Assert.Equal(new string('b', 300) + "…", PromptSelectionWindow.Preview(new string('b', 400)));
+        Assert.Equal("short", PromptSelectionWindow.Preview("short"));
+    }
+
+    private static void OnUiThread(Action test) => UiThread.Run(test);
+}
+
+/// <summary>
+/// WPF controls need a single-threaded apartment; xunit's own threads are not one. One UI test runs at a time: parts of
+/// WPF that the app only ever uses from its one UI thread are not thread-safe, such as reading the compiled XAML in
+/// <c>InitializeComponent</c> (<c>Application.LoadComponent</c> shares one resource package), and test classes running
+/// in parallel made window tests fail now and then.
+/// </summary>
+internal static class UiThread
+{
+    private static readonly Lock OneAtATime = new();
+
+    public static void Run(Action test)
+    {
+        using var _ = OneAtATime.EnterScope();
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
         {

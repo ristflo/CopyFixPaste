@@ -3,25 +3,83 @@ using Microsoft.Win32;
 
 namespace CopyFixPaste.Tests;
 
-/// <summary>A throwaway registry branch under HKCU that stands in for the user's hive.</summary>
+/// <summary>
+/// A throwaway registry branch under HKCU that stands in for the user's hive. Each one is a top-level key of its own:
+/// a shared parent that the last test deletes raced with tests creating their keys under it, which made tests fail
+/// now and then (an access error from deleting a key that just got a subkey, or a key created in a deleted parent).
+/// </summary>
+/// <remarks>
+/// Dispose deletes the key, but it never runs when the test host is killed or crashes, or when a constructor throws
+/// after the key was made. So the key name carries the process ID, and the first TestRegistry of a run deletes the
+/// keys of test processes that are no longer running. Keys of a run still in progress, in this or another process,
+/// are left alone.
+/// </remarks>
 internal sealed class TestRegistry : IDisposable
 {
-    private const string Parent = @"Software\CopyFixPaste.Tests";
-    private readonly string _path = Parent + @"\" + Guid.NewGuid().ToString("N");
+    private const string Prefix = "CopyFixPaste.Tests-";
+    private const string Parent = "Software";
+
+    private readonly string _path = $@"{Parent}\{Prefix}{Environment.ProcessId}-{Guid.NewGuid():N}";
+
+    static TestRegistry() => DeleteStaleKeys();
 
     public TestRegistry() => Root = Registry.CurrentUser.CreateSubKey(_path);
 
     public RegistryKey Root { get; }
 
+    /// <summary>The same key without write access, for a write that must fail.</summary>
+    public RegistryKey OpenReadOnly() => Registry.CurrentUser.OpenSubKey(_path, writable: false)!;
+
     public void Dispose()
     {
         Root.Dispose();
         Registry.CurrentUser.DeleteSubKeyTree(_path, throwOnMissingSubKey: false);
-        using var parent = Registry.CurrentUser.OpenSubKey(Parent);
-        if (parent is { SubKeyCount: 0, ValueCount: 0 })
+    }
+
+    /// <summary>Deletes the keys left behind by test processes that have ended.</summary>
+    private static void DeleteStaleKeys()
+    {
+        try
         {
-            try { Registry.CurrentUser.DeleteSubKey(Parent, throwOnMissingSubKey: false); }
-            catch (InvalidOperationException) { } // another test created a key in the meantime
+            using var parent = Registry.CurrentUser.OpenSubKey(Parent, writable: true);
+            if (parent is null) return;
+
+            foreach (var name in parent.GetSubKeyNames())
+            {
+                if (!name.StartsWith(Prefix, StringComparison.Ordinal) || !IsStale(parent, name)) continue;
+                try { parent.DeleteSubKeyTree(name, throwOnMissingSubKey: false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+    }
+
+    private static bool IsStale(RegistryKey parent, string name)
+    {
+        // "<prefix><pid>-<guid>": stale when that process has ended.
+        var rest = name[Prefix.Length..];
+        int dash = rest.IndexOf('-', StringComparison.Ordinal);
+        if (dash > 0 && int.TryParse(rest[..dash], out int pid)) return !IsRunning(pid);
+
+        // "<prefix><guid>", written before the process ID was added: no owner to ask, so only an empty one is deleted.
+        using var key = parent.OpenSubKey(name);
+        return key is { SubKeyCount: 0, ValueCount: 0 };
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false; // no process with this ID
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
         }
     }
 }
