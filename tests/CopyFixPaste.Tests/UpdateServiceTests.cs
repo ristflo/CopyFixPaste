@@ -75,7 +75,8 @@ internal sealed class FakeGitHub : IDisposable
     }
 
     public Version Version { get; }
-    public string Tag { get; }
+    /// <summary>The release's tag; set a newer one to offer a newer version (its package is not served then).</summary>
+    public string Tag { get; set; }
     public string PackageUrl { get; }
     public string ChecksumUrl { get; set; }
     public byte[] Package { get; set; }
@@ -84,6 +85,8 @@ internal sealed class FakeGitHub : IDisposable
     public string? Digest { get; set; }
     public bool Prerelease { get; set; }
     public HttpStatusCode ApiStatus { get; set; } = HttpStatusCode.OK;
+    /// <summary>Holds the release request until it is set, as a slow connection would; null answers at once.</summary>
+    public ManualResetEventSlim? ApiGate { get; set; }
     /// <summary>Where github.com sends the package download.</summary>
     public string AssetHost { get; set; } = "https://release-assets.githubusercontent.com/";
     public StubHandler Handler { get; }
@@ -111,6 +114,7 @@ internal sealed class FakeGitHub : IDisposable
     private HttpResponseMessage Respond(HttpRequestMessage request)
     {
         var url = request.RequestUri!.AbsoluteUri;
+        if (url == Api && ApiGate is { } gate && !gate.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The gate never opened.");
         if (url == Api)
             return ApiStatus == HttpStatusCode.OK ? StubHandler.Json(HttpStatusCode.OK, ReleaseJson()) : new HttpResponseMessage(ApiStatus);
         if (url == PackageUrl || url == ChecksumUrl)

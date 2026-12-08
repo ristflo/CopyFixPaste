@@ -190,14 +190,4 @@ public sealed class SettingsAppTabTests : IDisposable
         Assert.Equal(Visibility.Collapsed, h.Window.pnlInstallation.Visibility);
         Assert.Contains("development build", h.Window.txtInstallation.Text);
     });
-
-    [Fact]
-    public void Show_app_tab_selects_it() => UiThread.Run(() =>
-    {
-        using var h = new SettingsHarness();
-
-        h.Window.ShowAppTab();
-
-        Assert.Same(h.Window.tabApp, h.Window.tabs.SelectedItem);
-    });
 }

@@ -121,16 +121,17 @@ internal static class HelpTexts
         ["Interface.HoverHelp"] = "Shows these explanations when you point at a setting. Warnings are shown either way.",
         ["Interface.WorkingIndicator"] = "What shows at the pointer while a rewrite runs: a spinner, or a progress bar that fills " +
                                          "according to how long rewrites usually take.",
-        ["Updates.CheckAutomatically"] = "Asks GitHub once a day whether a new version exists. Only the version is requested; nothing about you is sent.",
-        ["Updates.InstallAutomatically"] = "Downloads, checks and installs a new version when no rewrite runs and Settings is closed. " +
-                                           "CopyFixPaste then restarts by itself.",
+        ["Updates.CheckAutomatically"] = "Asks GitHub once a day whether a new version exists, and offers it: install it, skip this version, or be " +
+                                         "reminded at the next check. Only the version is requested; nothing about you is sent.",
+        ["Updates.InstallAutomatically"] = "Downloads, checks and installs a new version without asking, when no rewrite runs and Settings is " +
+                                           "closed. CopyFixPaste then restarts by itself.",
         ["Updates.Status"] = "Whether a newer CopyFixPaste exists on GitHub. Updates are checked against a published checksum before " +
                              "they are installed.",
-        ["Updates.CheckNow"] = "Asks GitHub now whether a new version exists, also one you skipped.",
+        ["Updates.CheckNow"] = "Asks GitHub now whether a new version exists, also one you skipped, and offers it if there is one.",
         ["Updates.InstallNow"] = "Downloads the new version, checks it against its published checksum and restarts CopyFixPaste with it. " +
                                  "Changes you haven't saved here are lost.",
         ["Updates.ReleaseNotes"] = "Opens the release page on GitHub, with what's new and the download.",
-        ["Updates.Skip"] = "Stops offering this version. A newer one is offered again; Check now still shows this one.",
+        ["Updates.Skip"] = "Stops offering this version. A newer one is offered again; Check for updates still shows this one.",
         ["Installation.Status"] = "Installed copies live in %LOCALAPPDATA%\\Programs\\CopyFixPaste, per user and without admin rights. A copy " +
                                   "can also run from any folder you unpacked it to.",
         ["Installation.Install"] = "Copies CopyFixPaste and its settings to %LOCALAPPDATA%\\Programs\\CopyFixPaste, adds it to the Start " +

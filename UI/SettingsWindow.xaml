@@ -601,9 +601,9 @@
                                     local:Help.Key="Updates.ReleaseNotes" Click="ReleaseNotes_Click"/>
                             <Button x:Name="btnSkipVersion" Style="{StaticResource LinkButton}" Content="Skip this version" Margin="0,0,14,2"
                                     local:Help.Key="Updates.Skip" Click="SkipVersion_Click"/>
-                            <Button x:Name="btnCheckNow" Style="{StaticResource LinkButton}" Content="Check now" Margin="0,0,14,2"
-                                    local:Help.Key="Updates.CheckNow" Click="CheckNow_Click"/>
                         </WrapPanel>
+                        <Button x:Name="btnCheckNow" Content="Check for updates" Padding="10,3" Margin="0,6,0,0" HorizontalAlignment="Left"
+                                local:Help.Key="Updates.CheckNow" Click="CheckNow_Click"/>
                     </StackPanel>
 
                     <StackPanel Grid.Column="2">

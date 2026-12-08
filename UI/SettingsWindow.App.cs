@@ -156,9 +156,6 @@ internal partial class SettingsWindow
 
     // ---------------- Updates ----------------
 
-    /// <summary>Shows the App tab, where a new version is offered.</summary>
-    public void ShowAppTab() => tabs.SelectedItem = tabApp;
-
     /// <summary>Follows the update state while the window is open; the window adds nothing to the app while closed.</summary>
     private void WatchUpdates()
     {

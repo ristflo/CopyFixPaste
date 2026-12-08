@@ -23,6 +23,17 @@ internal enum UpdateStatus
 /// <param name="WaitsForSettings">Waiting: an automatic install that goes on when Settings closes.</param>
 internal sealed record UpdateState(UpdateStatus Status, ReleaseInfo? Release = null, string? Message = null, bool WaitsForSettings = false);
 
+/// <summary>The answer to "a new version is available".</summary>
+internal enum UpdateChoice
+{
+    /// <summary>Download, check and install it now.</summary>
+    Install,
+    /// <summary>Don't offer this version again; a newer one is offered.</summary>
+    Skip,
+    /// <summary>Ask again at the next daily check. Also when the question is closed or opens the download page.</summary>
+    Later,
+}
+
 /// <summary>What the update needs from the app.</summary>
 internal interface IUpdateHost
 {
@@ -31,8 +42,13 @@ internal interface IUpdateHost
 
     bool SettingsOpen { get; }
 
-    /// <summary>Says once per version that a new one is available (a tray balloon).</summary>
-    void Announce(ReleaseInfo release);
+    /// <summary>
+    /// Asks what to do with a new version, once no rewrite runs. An automatic check asks without taking the keyboard
+    /// focus; a check the user started may. Completes with the answer, <see cref="UpdateChoice.Later"/> when the question
+    /// is closed, and closes the question with that answer when <paramref name="ct"/> is cancelled.
+    /// </summary>
+    /// <param name="cannotInstall">Why this copy can't install it, or null; then the question offers the download page instead.</param>
+    Task<UpdateChoice> AskAsync(ReleaseInfo release, bool manual, string? cannotInstall, CancellationToken ct);
 
     /// <summary>Starts the new exe. Throws when it can't be started.</summary>
     void StartProcess(string exePath, IReadOnlyList<string> arguments);
@@ -43,9 +59,10 @@ internal interface IUpdateHost
 
 /// <summary>
 /// Checks for updates and installs them, as the user chose on the App tab: a check 2 minutes after start and then
-/// at most once a day, a balloon for a new version that wasn't skipped, and with "Install automatically" the
-/// download, check and swap as soon as no rewrite runs and Settings is closed. A check that fails is logged and
-/// otherwise silent, unless the user asked for it. Runs on the UI thread; the network and the disk work are awaited.
+/// at most once a day. A new version that wasn't skipped is offered in a question (install, skip this version, remind
+/// me later); with "Install automatically" it is downloaded, checked and swapped in without asking, as soon as no
+/// rewrite runs and Settings is closed. A check that fails is logged and otherwise silent, unless the user asked for
+/// it. Runs on the UI thread; the network and the disk work are awaited.
 /// </summary>
 internal sealed class UpdateManager : IDisposable
 {
@@ -68,8 +85,11 @@ internal sealed class UpdateManager : IDisposable
     private readonly bool _installFolder;
     private readonly TimeSpan _busyRetry;
     private readonly DateTimeOffset _startedAt;
-    private readonly HashSet<Version> _announced = [];
     private ITimer? _timer;
+    /// <summary>The open question about a new version, cancelled when its answer no longer matters.</summary>
+    private CancellationTokenSource? _question;
+    /// <summary>The version <see cref="_question"/> offers.</summary>
+    private Version? _questionVersion;
     /// <summary>The last check that was started, successful or not, so a failing check doesn't repeat at once.</summary>
     private DateTimeOffset? _lastAttempt;
     private (PreparedUpdate Update, bool Automatic)? _pending;
@@ -103,9 +123,15 @@ internal sealed class UpdateManager : IDisposable
 
     private bool IsWorking => State.Status is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Waiting or UpdateStatus.Installing;
 
+    /// <summary>The question asked last and what was done with its answer; tests await it.</summary>
+    internal Task Question { get; private set; } = Task.CompletedTask;
+
     private void Set(UpdateState state)
     {
         State = state;
+        // Skipped, or downloading from Settings while the question is open: it has no answer left to give.
+        if (state.Status is UpdateStatus.UpToDate or UpdateStatus.Downloading or UpdateStatus.Waiting or UpdateStatus.Installing)
+            _question?.Cancel();
         StateChanged?.Invoke();
     }
 
@@ -174,7 +200,8 @@ internal sealed class UpdateManager : IDisposable
 
     /// <summary>
     /// Asks GitHub for the latest release. An automatic check is silent when it fails and doesn't offer a skipped
-    /// version; a manual one reports both.
+    /// version; a manual one reports both. A new version is offered in a question (<see cref="IUpdateHost.AskAsync"/>),
+    /// which this doesn't wait for: an automatic install goes ahead without one.
     /// </summary>
     public async Task CheckAsync(bool manual, CancellationToken ct = default)
     {
@@ -213,9 +240,74 @@ internal sealed class UpdateManager : IDisposable
         }
 
         Set(new UpdateState(UpdateStatus.Available, release));
-        if (manual) return;
-        if (_announced.Add(release.Version)) _host.Announce(release);
-        if (_store.Current.Updates.InstallAutomatically && _cannotInstall is null) await InstallAsync(automatic: true, ct);
+        if (!manual && _store.Current.Updates.InstallAutomatically && _cannotInstall is null)
+        {
+            await InstallAsync(automatic: true, ct);
+            return;
+        }
+        // One question at a time. An open one is replaced when it offers an older version, or when the check was
+        // started in Settings, where the question opens in front of Settings rather than wherever the open one is.
+        if (_question is { } open)
+        {
+            if (!manual && _questionVersion == release.Version) return;
+            open.Cancel();
+        }
+        Question = AskAsync(release, manual);
+    }
+
+    /// <summary>
+    /// Offers the version and does what the user chose. The answer may come hours later, so it counts only while that
+    /// version is still the one offered and nothing else started. An answer given while a check runs waits for it.
+    /// </summary>
+    private async Task AskAsync(ReleaseInfo release, bool manual)
+    {
+        using var question = new CancellationTokenSource();
+        _question = question;
+        _questionVersion = release.Version;
+        try
+        {
+            var choice = await _host.AskAsync(release, manual, _cannotInstall, question.Token);
+            if (question.IsCancellationRequested) return; // withdrawn: its answer is Later
+            if (State.Status == UpdateStatus.Checking) await LeavesAsync(UpdateStatus.Checking);
+            if (State.Release?.Version != release.Version || State.Status is not (UpdateStatus.Available or UpdateStatus.Failed)) return;
+
+            Diagnostics.Log("update", $"version {release.DisplayVersion}: {choice}");
+            switch (choice)
+            {
+                case UpdateChoice.Install when _cannotInstall is null:
+                    // With Settings open, the restart waits until it closes, as an automatic install does: a restart
+                    // now would lose changes not saved there. Install now in Settings installs at once.
+                    await InstallAsync(automatic: _host.SettingsOpen);
+                    break;
+                case UpdateChoice.Skip:
+                    Skip();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("update", ex);
+        }
+        finally
+        {
+            // A newer question may have replaced this one already.
+            if (_question == question) _question = null;
+        }
+    }
+
+    /// <summary>Completes when <see cref="State"/> is no longer <paramref name="status"/>.</summary>
+    private Task LeavesAsync(UpdateStatus status)
+    {
+        var left = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChange()
+        {
+            if (State.Status == status) return;
+            StateChanged -= OnChange;
+            left.TrySetResult();
+        }
+        StateChanged += OnChange;
+        OnChange();
+        return left.Task;
     }
 
     /// <summary>
@@ -347,6 +439,7 @@ internal sealed class UpdateManager : IDisposable
 
     public void Dispose()
     {
+        _question?.Cancel();
         _timer?.Dispose();
         _service.Dispose();
     }

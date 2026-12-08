@@ -180,12 +180,32 @@ internal sealed class FakeUpdateHost : IUpdateHost
 
     public bool IsBusy { get => _isBusy; set => _isBusy = value; }
     public bool SettingsOpen { get => _settingsOpen; set => _settingsOpen = value; }
-    public List<ReleaseInfo> Announced { get; } = [];
+    /// <summary>Every question asked: the release, whether the user started the check, and why it can't be installed.</summary>
+    public List<(ReleaseInfo Release, bool Manual, string? CannotInstall)> Asked { get; } = [];
+    /// <summary>The answer every question gets at once; null leaves it open until <see cref="Answer"/>.</summary>
+    public UpdateChoice? AnswerAtOnce { get; set; }
+    /// <summary>Questions closed because their answer no longer mattered.</summary>
+    public int Withdrawn { get; private set; }
+    private TaskCompletionSource<UpdateChoice>? _open;
     public List<(string Exe, IReadOnlyList<string> Arguments)> Started { get; } = [];
     public bool FailToStart { get; set; }
     public int Exits { get; private set; }
 
-    public void Announce(ReleaseInfo release) => Announced.Add(release);
+    public Task<UpdateChoice> AskAsync(ReleaseInfo release, bool manual, string? cannotInstall, CancellationToken ct)
+    {
+        Asked.Add((release, manual, cannotInstall));
+        var answer = new TaskCompletionSource<UpdateChoice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ct.Register(() =>
+        {
+            if (answer.TrySetResult(UpdateChoice.Later)) Withdrawn++;
+        });
+        if (AnswerAtOnce is { } choice) answer.TrySetResult(choice);
+        _open = answer;
+        return answer.Task;
+    }
+
+    /// <summary>Answers the open question, as a click in it would.</summary>
+    public void Answer(UpdateChoice choice) => _open!.TrySetResult(choice);
 
     public void StartProcess(string exePath, IReadOnlyList<string> arguments)
     {
@@ -249,18 +269,21 @@ public sealed class UpdateManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_newer_version_is_offered_announced_once_and_the_check_time_saved()
+    public async Task A_newer_version_is_offered_in_one_question_and_the_check_time_saved()
     {
         using var manager = Manager();
         int changes = 0;
         manager.StateChanged += () => changes++;
 
         await manager.CheckAsync(manual: false);
-        await manager.CheckAsync(manual: false);
+        await manager.CheckAsync(manual: false); // the question is still open: no second one
 
         Assert.Equal(UpdateStatus.Available, manager.State.Status);
         Assert.Equal(Available, manager.State.Release!.DisplayVersion);
-        Assert.Single(_host.Announced);
+        var (release, manual, cannotInstall) = Assert.Single(_host.Asked);
+        Assert.Equal(Available, release.DisplayVersion);
+        Assert.False(manual);
+        Assert.Null(cannotInstall);
         Assert.Equal(_clock.Now, _store.Current.Updates.LastCheck);
         Assert.True(changes >= 4);
         Assert.Empty(_host.Started); // installing is off by default
@@ -275,7 +298,7 @@ public sealed class UpdateManagerTests : IDisposable
         await manager.CheckAsync(manual: false);
 
         Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
-        Assert.Empty(_host.Announced);
+        Assert.Empty(_host.Asked);
         Assert.Contains("CopyFixPaste 99.0 is the latest version", UpdateText.Describe(manager.State, manager.LastCheck, "99.0", null));
     }
 
@@ -320,18 +343,210 @@ public sealed class UpdateManagerTests : IDisposable
     {
         using var manager = Manager();
         await manager.CheckAsync(manual: true);
-        Assert.Empty(_host.Announced); // a manual check needs no balloon
+        Assert.True(Assert.Single(_host.Asked).Manual);
 
-        manager.Skip();
+        manager.Skip(); // in Settings, while the question is open: it closes
+        await manager.Question;
+        Assert.Equal(1, _host.Withdrawn);
         Assert.Equal(Available, _store.Current.Updates.SkippedVersion);
         Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
 
         await manager.CheckAsync(manual: false);
         Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
-        Assert.Empty(_host.Announced);
+        Assert.Single(_host.Asked);
 
         await manager.CheckAsync(manual: true);
         Assert.Equal(UpdateStatus.Available, manager.State.Status);
+        Assert.Equal(2, _host.Asked.Count);
+    }
+
+    [Fact]
+    public async Task Answering_install_downloads_swaps_and_restarts()
+    {
+        _host.AnswerAtOnce = UpdateChoice.Install;
+        using var manager = Manager();
+
+        await manager.CheckAsync(manual: false);
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(UpdateStatus.Installing, manager.State.Status);
+        Assert.Single(_host.Started);
+        Assert.Equal(1, _host.Exits);
+    }
+
+    [Fact]
+    public async Task Answering_skip_stores_the_version_and_the_next_check_does_not_ask()
+    {
+        _host.AnswerAtOnce = UpdateChoice.Skip;
+        using var manager = Manager();
+
+        await manager.CheckAsync(manual: false);
+        await manager.Question;
+
+        Assert.Equal(Available, _store.Current.Updates.SkippedVersion);
+        Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
+        Assert.Equal(0, _host.Withdrawn);
+
+        _clock.Now += TimeSpan.FromDays(1);
+        await manager.CheckAsync(manual: false);
+        Assert.Single(_host.Asked);
+        Assert.Empty(_host.Started);
+    }
+
+    [Fact]
+    public async Task Answering_later_changes_nothing_and_the_next_check_asks_again()
+    {
+        _host.AnswerAtOnce = UpdateChoice.Later;
+        using var manager = Manager();
+
+        await manager.CheckAsync(manual: false);
+        await manager.Question;
+
+        Assert.Equal(UpdateStatus.Available, manager.State.Status);
+        Assert.Equal("", _store.Current.Updates.SkippedVersion);
+        Assert.Empty(_host.Started);
+
+        _clock.Now += TimeSpan.FromDays(1);
+        await manager.CheckAsync(manual: false);
+        await manager.Question;
+        Assert.Equal(2, _host.Asked.Count);
+    }
+
+    [Fact]
+    public async Task Installing_from_Settings_withdraws_the_open_question()
+    {
+        using var manager = Manager();
+        await manager.CheckAsync(manual: false);
+
+        _host.IsBusy = true; // the install waits after its download
+        var install = manager.InstallAsync();
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, _host.Withdrawn);
+        Assert.Equal("", _store.Current.Updates.SkippedVersion);
+
+        _host.IsBusy = false;
+        await install.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Single(_host.Started);
+    }
+
+    [Fact]
+    public async Task Installing_from_the_question_while_Settings_is_open_waits_for_it_to_close()
+    {
+        _host.AnswerAtOnce = UpdateChoice.Install;
+        _host.SettingsOpen = true;
+        using var manager = Manager();
+
+        await manager.CheckAsync(manual: true);
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(manager.State is { Status: UpdateStatus.Waiting, WaitsForSettings: true }); // unsaved changes there aren't lost
+        Assert.Empty(_host.Started);
+
+        _host.SettingsOpen = false;
+        manager.OnSettingsClosed();
+        Assert.Single(_host.Started);
+    }
+
+    [Fact]
+    public async Task A_newer_version_replaces_an_open_question_for_an_older_one()
+    {
+        using var manager = Manager();
+        await manager.CheckAsync(manual: false);
+        var first = manager.Question;
+
+        _github.Tag = "v99.0";
+        _clock.Now += TimeSpan.FromDays(1);
+        await manager.CheckAsync(manual: false);
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, _host.Withdrawn);
+        Assert.Equal(["99.0"], _host.Asked.Select(a => a.Release.DisplayVersion).Skip(1));
+
+        _host.Answer(UpdateChoice.Skip); // the new question still counts
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("99.0", _store.Current.Updates.SkippedVersion);
+    }
+
+    [Fact]
+    public async Task A_manual_check_asks_again_in_front_of_Settings_and_an_automatic_one_does_not()
+    {
+        using var manager = Manager();
+        await manager.CheckAsync(manual: false);
+        await manager.CheckAsync(manual: false);
+        Assert.Single(_host.Asked);
+
+        await manager.CheckAsync(manual: true);
+
+        Assert.Equal([false, true], _host.Asked.Select(a => a.Manual));
+        Assert.Equal(1, _host.Withdrawn);
+    }
+
+    [Fact]
+    public async Task An_answer_given_while_a_check_hangs_counts_once_the_check_is_done()
+    {
+        using var manager = Manager();
+        await manager.CheckAsync(manual: false);
+
+        // The next daily check hangs (a stalled connection) and then fails, which restores the offer silently.
+        using var gate = new ManualResetEventSlim();
+        _github.ApiGate = gate;
+        _github.ApiStatus = HttpStatusCode.InternalServerError;
+        _clock.Now += TimeSpan.FromDays(1);
+        var checking = WaitFor(manager, UpdateStatus.Checking);
+        var check = Task.Run(() => manager.CheckAsync(manual: false));
+        await checking.WaitAsync(TimeSpan.FromSeconds(10));
+
+        _host.Answer(UpdateChoice.Skip);
+        await Task.Delay(50);
+        Assert.Equal("", _store.Current.Updates.SkippedVersion); // waits for the check
+
+        gate.Set();
+        await check.WaitAsync(TimeSpan.FromSeconds(10));
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(Available, _store.Current.Updates.SkippedVersion); // not lost
+        Assert.Single(_host.Asked);
+    }
+
+    [Fact]
+    public async Task Dispose_withdraws_an_open_question()
+    {
+        var manager = Manager();
+        await manager.CheckAsync(manual: false);
+
+        manager.Dispose();
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, _host.Withdrawn);
+        Assert.Empty(_host.Started);
+    }
+
+    [Fact]
+    public async Task Installing_automatically_asks_nothing()
+    {
+        using var manager = Manager(setup: c => c.Updates.InstallAutomatically = true);
+
+        await manager.CheckAsync(manual: false);
+
+        Assert.Empty(_host.Asked);
+        Assert.Single(_host.Started);
+    }
+
+    [Fact]
+    public async Task A_copy_that_cannot_update_itself_asks_with_the_reason_and_install_downloads_nothing()
+    {
+        _host.AnswerAtOnce = UpdateChoice.Install; // the question opens the release page instead
+        using var manager = Manager(cannotInstall: "A development build doesn't update itself.",
+            setup: c => c.Updates.InstallAutomatically = true);
+
+        await manager.CheckAsync(manual: false);
+        int requests = _github.Handler.Requests.Count;
+        await manager.Question;
+
+        Assert.Equal("A development build doesn't update itself.", Assert.Single(_host.Asked).CannotInstall);
+        Assert.Equal(UpdateStatus.Available, manager.State.Status);
+        Assert.Equal(requests, _github.Handler.Requests.Count);
+        Assert.Empty(_host.Started);
     }
 
     [Fact]

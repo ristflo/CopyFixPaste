@@ -38,6 +38,9 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     private ConfigStore? _store;
     private Forms.ToolStripMenuItem? _copyLastResultItem;
     private Forms.ToolStripMenuItem? _cancelItem;
+    /// <summary>Shown while the update question is open, so it can be brought back from the keyboard.</summary>
+    private Forms.ToolStripMenuItem? _updateItem;
+    private UpdatePromptWindow? _updatePrompt;
     private Win32ClipboardGateway? _clipboard;
     private ProviderRouter? _providers;
     private OperationCoordinator? _coordinator;
@@ -49,7 +52,6 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     private readonly InstallationService _installation = InstallationService.ForCurrentUser();
     private string _exePath = "";
     private UpdateManager? _updates;
-    private bool _balloonShowsUpdate;
     private readonly List<(EventWaitHandle Event, RegisteredWaitHandle Wait)> _signals = [];
 
     /// <summary>The progress bar's estimate when there is none, which happens only without statistics.</summary>
@@ -215,7 +217,6 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
             : conflicts.Count > 0 ? "CopyFixPaste: probable shortcut conflict"
             : updatedFrom is not null ? $"CopyFixPaste {AppInfo.FullVersion}" : "CopyFixPaste";
         var icon = failures.Count > 0 || conflicts.Count > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info;
-        _balloonShowsUpdate = false;
         _notifyIcon.ShowBalloonTip(8000, title, BalloonText(lines), icon);
     }
 
@@ -259,16 +260,18 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         _cancelItem = new Forms.ToolStripMenuItem("Cancel rewrite", null, (_, _) => _coordinator?.Cancel()) { Enabled = false };
         menu.Items.Add(_cancelItem);
         menu.Items.Add("-");
+        _updateItem = new Forms.ToolStripMenuItem("", null, (_, _) =>
+        {
+            if (_updatePrompt is { } prompt) BringToFront(prompt);
+        })
+        { Visible = false };
+        menu.Items.Add(_updateItem);
         menu.Items.Add("Settings", null, (_, _) => OpenSettings());
         menu.Items.Add("Exit", null, (_, _) => Quit());
         _notifyIcon.ContextMenuStrip = menu;
         _notifyIcon.MouseClick += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Left) OpenSettings(); // a right click opens the menu
-        };
-        _notifyIcon.BalloonTipClicked += (_, _) =>
-        {
-            if (_balloonShowsUpdate) OpenSettings(showApp: true);
         };
 
         ShowTrayIcon();
@@ -376,8 +379,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     /// Opens Settings, or brings it to the front. The window is modeless and the shortcuts stay registered, so a rewrite
     /// still works while it is open; the window suspends them only while one of its shortcut recorders has the focus.
     /// </summary>
-    /// <param name="showApp">Opens it on the App tab, for an update.</param>
-    public void OpenSettings(bool showApp = false)
+    public void OpenSettings()
     {
         try
         {
@@ -406,7 +408,6 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
                 _settingsWindow.ContentRendered += rendered;
                 _settingsWindow.Show();
             }
-            if (showApp) _settingsWindow.ShowAppTab();
             BringToFront(_settingsWindow);
         }
         catch (Exception ex)
@@ -689,13 +690,47 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
 
     public bool SettingsOpen => _settingsWindow is not null;
 
-    public void Announce(ReleaseInfo release)
+    /// <summary>
+    /// Shows the update question once no rewrite runs, since a window that opens between the copy and the paste could
+    /// take the focus from the app the result goes to. After an automatic check it also waits while a full-screen app,
+    /// a game or a presentation runs. The waits poll only while one of those lasts.
+    /// </summary>
+    public async Task<UpdateChoice> AskAsync(ReleaseInfo release, bool manual, string? cannotInstall, CancellationToken ct)
     {
-        if (_notifyIcon is null) return;
-        _balloonShowsUpdate = true;
-        _notifyIcon.ShowBalloonTip(8000, $"CopyFixPaste {release.DisplayVersion} is available",
-            "Click here, or open Settings > App, to install it or read what's new.", Forms.ToolTipIcon.Info);
+        try
+        {
+            while (IsBusy || (!manual && FullScreenAppRuns()))
+                await Task.Delay(IsBusy ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(30), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return UpdateChoice.Later;
+        }
+        if (_quitting || ct.IsCancellationRequested) return UpdateChoice.Later;
+
+        // A manual check comes from Settings: the question opens in front of it. An automatic one goes to the corner.
+        var prompt = new UpdatePromptWindow(release, AppInfo.FullVersion, cannotInstall, manual ? _settingsWindow : null,
+            remindsLater: _store!.Current.Updates.CheckAutomatically);
+        using var closeWhenCancelled = ct.Register(() => prompt.Dispatcher.BeginInvoke(prompt.Close));
+        _updatePrompt = prompt;
+        if (_updateItem is not null)
+        {
+            _updateItem.Text = $"CopyFixPaste {release.DisplayVersion} is available…";
+            _updateItem.Visible = true;
+        }
+        prompt.Closed += (_, _) =>
+        {
+            if (_updatePrompt != prompt) return;
+            _updatePrompt = null;
+            if (_updateItem is not null) _updateItem.Visible = false;
+        };
+        prompt.Show();
+        return await prompt.Answer;
     }
+
+    private static bool FullScreenAppRuns() =>
+        NativeMethods.SHQueryUserNotificationState(out int state) == 0
+        && state is NativeMethods.QUNS_BUSY or NativeMethods.QUNS_RUNNING_D3D_FULL_SCREEN or NativeMethods.QUNS_PRESENTATION_MODE;
 
     public void StartProcess(string exePath, IReadOnlyList<string> arguments)
     {

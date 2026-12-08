@@ -21,7 +21,11 @@ Settings then open on the Modes page once. To start CopyFixPaste at sign-in, tur
 
 ### Update
 
-CopyFixPaste checks GitHub for a new version two minutes after it starts and then once a day (**Check for updates once a day**, on by default). A new version shows a notification and a line on the App page with **Install now**, **Release notes** and **Skip this version**; **Check now** checks at once. With **Install updates automatically** (off by default) it installs as soon as no rewrite runs and Settings is closed.
+CopyFixPaste checks GitHub for a new version two minutes after it starts and then once a day (**Check for updates once a day** in Settings > App, on by default). **Check for updates** on the same page checks at once.
+
+When there is a new version, a small window offers **Download and install**, **Skip this version** and **Remind me later**. After the daily check it appears in the corner of the screen once no rewrite runs, and it doesn't take the keyboard focus, so it can't catch what you are typing in another app; click it to use the keyboard there. **Remind me later**, or closing the window, asks again at the next daily check. A skipped version is not offered again, but a newer one is, and **Check for updates** still shows a skipped one. Until it is installed, the App page shows the new version with **Install now**, **Release notes** and **Skip this version**.
+
+With **Install updates automatically** (off by default) a new version is installed without asking, as soon as no rewrite runs and Settings is closed.
 
 An update downloads the release's portable zip into the `updates` folder next to the settings, checks it against the release's `.sha256` file and that the exe in it is CopyFixPaste in the release's version, and only then swaps the exe: the running one is renamed to `CopyFixPaste.exe.old`, the new one moves in and starts, and it deletes the old exe and the download. Without the checksum file, or if anything doesn't match, nothing is installed and the App page points to the release page, where you can download it by hand: quit CopyFixPaste and replace the exe.
 
@@ -72,7 +76,7 @@ Click the tray icon to open Settings. The global shortcuts keep working while it
 | Providers | The default provider and each provider's key, URL, path or model. **Check connection** tests the provider selected in the list. |
 | Capture & clipboard | Keystrokes, paste-back, confirmation, the character limit, the apps that get no keystrokes, and the clipboard history settings. |
 | Statistics | Whether rewrites are counted, and the counts: rewrites, words, tokens and the average time, with a chart by day, week, month or year. Point at a column for its details. **Reset statistics…** deletes the counts. |
-| App | Start with Windows, hover help, the working indicator, updates (check, install, release notes, skip), installation (install, uninstall, delete), the settings file (open, export, import, reset) and the version. |
+| App | Start with Windows, hover help, the working indicator, updates (daily check, **Check for updates**, install, release notes, skip), installation (install, uninstall, delete), the settings file (open, export, import, reset) and the version. |
 
 Pointing at a setting shows what it does; **Show help when pointing at a setting** turns that off. When the settings format changes (after an update or an import), changed settings are marked **Updated** for three days and their pages carry a dot; the bar at the top lists them.
 
@@ -163,7 +167,7 @@ API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` an
 | `Core` | The rewrite itself, free of Windows calls: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format, response parsers, word counts and the completion estimate. |
 | `Services` | Windows and network: clipboard, input, global shortcuts, Credential Manager, the log, the providers in `Services\Llm`, the statistics file in `Services\Statistics`, the update check, download and exe swap in `Services\Updates`, and install, uninstall and delete in `Services\Installation`. |
 | `Configuration` | The config model (`AppConfig` and its sections), finding, loading, saving and migrating the config file, and change notices. |
-| `UI` | The Settings window (split by page into `SettingsWindow.*.cs`, styled by `Theme.xaml`, with hover texts in `HelpTexts.cs`), the mode popup, the prompts at the pointer, the confirmation dialog, the notification, the two working indicators, the statistics chart and the tray icon. |
+| `UI` | The Settings window (split by page into `SettingsWindow.*.cs`, styled by `Theme.xaml`, with hover texts in `HelpTexts.cs`), the mode popup, the prompts at the pointer, the confirmation dialog, the update question, the notification, the two working indicators, the statistics chart and the tray icon. |
 | `Assets` | The icon as SVG, and the tray icons made from it. Run `tools\make-icons.ps1` after changing the SVG. |
 | `tests` | xunit tests for all of the above. |
 
