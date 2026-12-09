@@ -9,10 +9,10 @@ public class ProgressIndicatorTests
     private static RECT Work(int width = 1920, int height = 1040) => new() { Left = 0, Top = 0, Right = width, Bottom = height };
 
     [Theory]
-    [InlineData(32, 1.0, 160, 6, 28)]
-    [InlineData(48, 1.5, 240, 9, 42)]
-    [InlineData(64, 2.0, 320, 12, 56)]
-    public void The_bar_is_five_cursor_heights_long_and_sits_below_the_pointer(int cursor, double scale, int width, int height, int below)
+    [InlineData(32, 1.0, 112, 6, 28)]
+    [InlineData(48, 1.5, 168, 9, 42)]
+    [InlineData(64, 2.0, 224, 12, 56)]
+    public void The_bar_is_three_and_a_half_cursor_heights_long_and_sits_below_the_pointer(int cursor, double scale, int width, int height, int below)
     {
         var geometry = ProgressBarGeometry.For(cursor, scale);
 
@@ -28,7 +28,7 @@ public class ProgressIndicatorTests
         var geometry = ProgressBarGeometry.For(32, 1.0);
 
         Assert.Equal((100, 1030 - 4 - 6), geometry.Place(100, 1030, Work()));
-        Assert.Equal((1920 - 160, 300 + 28), geometry.Place(1900, 300, Work()));
+        Assert.Equal((1920 - 112, 300 + 28), geometry.Place(1900, 300, Work()));
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public class ProgressIndicatorTests
         // At 150 %, the system metric says 48 but the pointer is 96 pixels high.
         Assert.Equal(96, PointerSize.CursorHeight(48, baseSize, 1.5));
         Assert.Equal(48, PointerSize.CursorHeight(48, PointerSize.DefaultBaseSize, 1.5));
-        Assert.Equal(480, ProgressBarGeometry.For(PointerSize.CursorHeight(48, baseSize, 1.5), 1.5).Width);
+        Assert.Equal(336, ProgressBarGeometry.For(PointerSize.CursorHeight(48, baseSize, 1.5), 1.5).Width);
     }
 
     private static int Alpha(int p) => (p >> 24) & 0xFF;

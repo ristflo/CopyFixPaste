@@ -43,7 +43,15 @@ internal sealed class OperationCoordinator
     private volatile bool _shutdown;
     private string? _lastResult;
 
-    private readonly record struct Notification(string Message, NotificationKind Kind);
+    /// <param name="Detail">Why, for a notification whose own text is short.</param>
+    private readonly record struct Notification(string Message, NotificationKind Kind, string? Detail = null)
+    {
+        /// <summary>Something went wrong; <paramref name="detail"/> says what.</summary>
+        public static Notification Problem(string detail) => new(NotificationTexts.Error, NotificationKind.Error, detail);
+
+        /// <summary>The result is on the clipboard, but it couldn't replace the text; <paramref name="detail"/> says why.</summary>
+        public static Notification ClipboardOnly(string detail) => new(NotificationTexts.ClipboardOnly, NotificationKind.ClipboardOnly, detail);
+    }
 
     /// <summary>The provider's answer: text to deliver, or why there is none.</summary>
     private sealed record Rewritten(string? Output = null, Notification? Stop = null, string? TooLong = null);
@@ -92,7 +100,7 @@ internal sealed class OperationCoordinator
             if (!capture.Success)
             {
                 Diagnostics.Log("capture", $"{request.Source} failed: {capture.Failure}");
-                _ui.Notify(capture.FailureMessage, NotificationKind.Warning, notifyWindow);
+                Show(Notification.Problem(capture.FailureMessage), notifyWindow);
                 return;
             }
             Diagnostics.Log("capture", $"{request.Source} ok: {capture.Text!.Length} chars, uncertain source: {capture.SourceUncertain}");
@@ -129,7 +137,7 @@ internal sealed class OperationCoordinator
 
             if (rewritten.TooLong is { } tooLong)
             {
-                _ui.WarnTooLong(tooLong);
+                Show(Notification.Problem(tooLong), notifyWindow);
                 return;
             }
             if (suspicious is not null)
@@ -139,7 +147,7 @@ internal sealed class OperationCoordinator
             }
             outcome ??= rewritten.Stop;
 
-            if (outcome is { } o && IsCurrent()) _ui.Notify(o.Message, o.Kind, notifyWindow);
+            if (outcome is { } o && IsCurrent()) Show(o, notifyWindow);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -151,7 +159,7 @@ internal sealed class OperationCoordinator
             if (IsCurrent())
             {
                 var where = Diagnostics.LogDirectory is { } folder ? $" Details are in {folder}." : "";
-                _ui.Notify("Unexpected error." + where, NotificationKind.Error, notifyWindow);
+                Show(Notification.Problem("Unexpected error." + where), notifyWindow);
             }
         }
         finally
@@ -169,7 +177,7 @@ internal sealed class OperationCoordinator
 
         TryCancel(active);
         // The operation itself ends silently, because it is no longer current.
-        _ui.Notify("Cancelled", NotificationKind.Info, IntPtr.Zero);
+        Show(new("Cancelled", NotificationKind.Info), IntPtr.Zero);
     }
 
     /// <summary>Explicit user action: writes the last completed result regardless of clipboard state.</summary>
@@ -178,14 +186,25 @@ internal sealed class OperationCoordinator
         var text = LastResult;
         if (text is null)
         {
-            _ui.Notify("No result yet", NotificationKind.Info, notifyWindow);
+            Show(new("No result yet", NotificationKind.Info), notifyWindow);
             return ClipboardWriteStatus.Failed;
         }
 
         var status = await _clipboard.WriteTextAsync(text, null, _config().Clipboard.KeepHistory, () => !_shutdown);
-        if (status == ClipboardWriteStatus.Written) _ui.Notify("Result copied", NotificationKind.Success, notifyWindow);
-        else _ui.Notify("Couldn't write to the clipboard", NotificationKind.Error, notifyWindow);
+        Show(status == ClipboardWriteStatus.Written
+            ? new("Result copied", NotificationKind.Success)
+            : Notification.Problem("Couldn't write to the clipboard."), notifyWindow);
         return status;
+    }
+
+    /// <summary>
+    /// Shows a notification. Those that only confirm (done, cancelled, no changes) are left out when the user turned
+    /// notifications off; a result only on the clipboard and an error are always shown.
+    /// </summary>
+    private void Show(Notification notification, IntPtr window)
+    {
+        if (notification.Kind is NotificationKind.Success or NotificationKind.Info && !_config().Interface.ShowNotifications) return;
+        _ui.Notify(notification.Message, notification.Kind, window, notification.Detail);
     }
 
     /// <summary>Cancels the active operation and invalidates every pending clipboard write.</summary>
@@ -244,7 +263,25 @@ internal sealed class OperationCoordinator
     /// Checks that the whole text fits the model, then sends it. Nothing is sent when it doesn't fit: a model that
     /// saw only part of the text would return a result that replaces all of it.
     /// </summary>
+    /// <remarks>
+    /// The network waits of both calls reach the working indicator: the check opens the connection to a local server,
+    /// the rewrite the one to an API. Setting the listener here keeps it to this call, since this method is async.
+    /// </remarks>
     private async Task<Rewritten> RewriteAsync(RewriteRequest rewrite, AppConfig config, Func<bool> isCurrent, CancellationToken ct)
+    {
+        var waits = new WaitListener(_ui, isCurrent);
+        NetworkWaits.Current = waits;
+        try
+        {
+            return await CheckAndSendAsync(rewrite, config, isCurrent, ct);
+        }
+        finally
+        {
+            waits.Close();
+        }
+    }
+
+    private async Task<Rewritten> CheckAndSendAsync(RewriteRequest rewrite, AppConfig config, Func<bool> isCurrent, CancellationToken ct)
     {
         var setup = rewrite.Setup;
         var limit = await _provider.GetContextLimitAsync(rewrite, config.Providers, ct);
@@ -261,7 +298,7 @@ internal sealed class OperationCoordinator
         RecordStatistics(new RewriteRecord(setup, rewrite.Prompt, rewrite.Text, result, clock.Elapsed), config);
 
         if (!isCurrent()) return new Rewritten(); // superseded or cancelled: discard silently
-        if (!result.IsSuccess) return new Rewritten(Stop: new(result.UserMessage, NotificationKind.Error));
+        if (!result.IsSuccess) return new Rewritten(Stop: Notification.Problem(result.UserMessage));
         if (string.Equals(result.Text, rewrite.Text, StringComparison.Ordinal))
             return new Rewritten(Stop: new("No changes needed", NotificationKind.Info));
         return new Rewritten(result.Text);
@@ -326,8 +363,8 @@ internal sealed class OperationCoordinator
                 var copied = await DeliverAsync(capture, output, config, null, isCurrent, ct);
                 string paste = config.Capture.KeystrokeStyle == KeystrokeStyle.Insert ? "Shift+Insert" : "Ctrl+V";
                 return copied?.Kind == NotificationKind.Success
-                    ? new($"Result copied, not pasted: you clicked or typed while the question was open. Press {paste} to paste it.",
-                        NotificationKind.Info)
+                    ? Notification.ClipboardOnly(
+                        $"Result copied, not pasted: you clicked or typed while the question was open. Press {paste} to paste it.")
                     : copied;
             }
             case LengthDecision.Paste or LengthDecision.CopyOnly:
@@ -354,11 +391,10 @@ internal sealed class OperationCoordinator
         {
             ClipboardWriteStatus.Written when watch is not null => await PasteAsync(capture, config.Capture, watch, isCurrent, ct),
             ClipboardWriteStatus.Written => new("Result copied", NotificationKind.Success),
-            ClipboardWriteStatus.Changed => new(
-                "The clipboard changed while waiting, so the result wasn't copied. Use tray menu > Copy last result.",
-                NotificationKind.Warning),
+            ClipboardWriteStatus.Changed => Notification.Problem(
+                "The clipboard changed while waiting, so the result wasn't copied. Use tray menu > Copy last result."),
             ClipboardWriteStatus.Superseded => null,
-            _ => new("Couldn't write to the clipboard. Use tray menu > Copy last result.", NotificationKind.Error),
+            _ => Notification.Problem("Couldn't write to the clipboard. Use tray menu > Copy last result."),
         };
     }
 
@@ -375,15 +411,57 @@ internal sealed class OperationCoordinator
         {
             PasteOutcome.Pasted => new("Rewritten", NotificationKind.Success),
             PasteOutcome.UserActed =>
-                new($"Result copied, not pasted: you clicked or typed while waiting. Press {paste} to paste it.", NotificationKind.Info),
+                Notification.ClipboardOnly($"Result copied, not pasted: you clicked or typed while waiting. Press {paste} to paste it."),
             PasteOutcome.FocusChanged =>
-                new($"Result copied, not pasted: the original window isn't in front. Press {paste} to paste it.", NotificationKind.Info),
+                Notification.ClipboardOnly($"Result copied, not pasted: the original window isn't in front. Press {paste} to paste it."),
             PasteOutcome.KeysHeld =>
-                new($"Result copied, not pasted: keys were held down. Press {paste} to paste it.", NotificationKind.Info),
+                Notification.ClipboardOnly($"Result copied, not pasted: keys were held down. Press {paste} to paste it."),
             PasteOutcome.ClipboardChanged =>
-                new("The clipboard changed before pasting. Use tray menu > Copy last result.", NotificationKind.Warning),
-            _ => new($"Result copied, but Windows blocked the paste keystroke. Press {paste} to paste it.", NotificationKind.Warning),
+                Notification.Problem("The clipboard changed before pasting. Use tray menu > Copy last result."),
+            _ => Notification.ClipboardOnly($"Result copied, but Windows blocked the paste keystroke. Press {paste} to paste it."),
         };
+    }
+
+    /// <summary>
+    /// Passes one rewrite's network waits to the working indicator: one "waiting" while any connection is being opened,
+    /// none after the rewrite is no longer current. <see cref="Close"/> ends a wait that is still open, such as one
+    /// whose TLS handshake failed.
+    /// </summary>
+    private sealed class WaitListener(IOperationUi ui, Func<bool> isCurrent) : INetworkWaitListener
+    {
+        private readonly Lock _lock = new();
+        private int _open;
+        private bool _closed;
+
+        public void WaitStarted()
+        {
+            lock (_lock)
+            {
+                if (_closed || !isCurrent()) return;
+                if (_open++ == 0) ui.SetNetworkWait(true);
+            }
+        }
+
+        public void WaitEnded()
+        {
+            lock (_lock)
+            {
+                if (_closed || _open == 0) return;
+                if (--_open == 0) ui.SetNetworkWait(false);
+            }
+        }
+
+        public void Close()
+        {
+            lock (_lock)
+            {
+                if (_closed) return;
+                _closed = true;
+                if (_open == 0) return;
+                _open = 0;
+                ui.SetNetworkWait(false);
+            }
+        }
     }
 
     private static void TryCancel(CancellationTokenSource? cts)

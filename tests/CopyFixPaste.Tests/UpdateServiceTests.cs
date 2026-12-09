@@ -46,7 +46,7 @@ internal sealed class FakeGitHub : IDisposable
     {
         var assembly = typeof(AppInfo).Assembly.Location;
         var info = FileVersionInfo.GetVersionInfo(assembly);
-        Version = new Version(info.FileMajorPart, info.FileMinorPart);
+        Version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
         Tag = tag ?? "v" + AppVersions.Display(Version);
         var name = ReleaseInfo.PackageName(AppVersions.Parse(Tag)!);
         PackageUrl = $"https://github.com/ristflo/CopyFixPaste/releases/download/{Tag}/{name}";
@@ -257,7 +257,7 @@ public sealed class UpdateServiceTests : IDisposable
 
         var release = await service.GetLatestAsync(CancellationToken.None);
 
-        Assert.Equal(github.Version, new Version(release!.Version.Major, release.Version.Minor));
+        Assert.Equal(AppVersions.Normalize(github.Version), AppVersions.Normalize(release!.Version));
         var request = Assert.Single(github.Handler.Requests);
         Assert.Equal(HttpMethod.Get, request.Method);
         Assert.Equal(FakeGitHub.Api, request.Uri.AbsoluteUri);

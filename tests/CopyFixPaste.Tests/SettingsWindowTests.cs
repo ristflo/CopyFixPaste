@@ -74,10 +74,11 @@ internal sealed class SettingsHarness : IDisposable
         Statistics = new StatisticsStore(Path.Combine(_folder, StatisticsStore.FileName), Clock, TimeSpan.Zero);
         Updates = updates?.Invoke(Store);
         beforeOpen?.Invoke(this);
-        Window = new SettingsWindow(new SettingsContext(Store, Credentials, new ProviderRouter(Credentials, _http), Hotkeys, Bindings,
+        Context = new SettingsContext(Store, Credentials, new ProviderRouter(Credentials, _http), Hotkeys, Bindings,
             new StartupRegistration(UserRegistry.Root, @"C:\Apps\CopyFixPaste.exe"),
             new WindowsClipboardFeatures(readOnlyWindowsSettings ? _readOnlyUser = UserRegistry.OpenReadOnly() : UserRegistry.Root,
-                MachineRegistry.Root), Probe, Clock, Statistics, Updates, installation));
+                MachineRegistry.Root), Probe, Clock, Statistics, Updates, installation);
+        Window = new SettingsWindow(Context);
         // Never the real task dialog in a test: count the question and answer it with DiscardAnswer.
         Window.ConfirmDiscard = () =>
         {
@@ -116,6 +117,8 @@ internal sealed class SettingsHarness : IDisposable
     public StatisticsStore Statistics { get; }
     public TestRegistry UserRegistry { get; } = new();
     public TestRegistry MachineRegistry { get; } = new();
+    /// <summary>What the window was built with; a test can open another window on it.</summary>
+    public SettingsContext Context { get; }
     public SettingsWindow Window { get; }
     public UpdateManager? Updates { get; }
 
@@ -470,6 +473,59 @@ public class SettingsWindowTests
         Assert.Equal(Visibility.Collapsed, h.Window.infoBar.Visibility);
         Assert.Null(Row(h.Window, "Interface.HoverHelp").Notice);
         Assert.False(SettingRow.GetHasNotice(h.Window.tabApp));
+    });
+
+    [Fact]
+    public void A_closed_info_bar_stays_closed_and_the_fields_stay_highlighted() => UiThread.Run(() =>
+    {
+        using var h = new SettingsHarness(config => config.ChangeNotices = [new("Interface.HoverHelp", "New: hover help.", SettingsHarness.Now)]);
+        var w = h.Window;
+        Assert.Equal(Visibility.Visible, w.infoBar.Visibility);
+
+        Click(w.btnCloseInfoBar);
+
+        Assert.Equal(Visibility.Collapsed, w.infoBar.Visibility);
+        Assert.All(h.Reload().ChangeNotices, n => Assert.True(n.Dismissed)); // written at once, as app state
+        Assert.False(w.HasAnyChange());
+        w.Close(); // Cancel: nothing to discard, and the dismissal stays
+        Assert.Equal(0, h.DiscardQuestions);
+
+        var again = new SettingsWindow(h.Context);
+        Assert.Equal(Visibility.Collapsed, again.infoBar.Visibility);
+        Assert.NotNull(Row(again, "Interface.HoverHelp").Notice);
+        again.Close();
+    });
+
+    [Fact]
+    public void New_notices_bring_the_closed_info_bar_back() => UiThread.Run(() =>
+    {
+        using var h = new SettingsHarness(config => config.ChangeNotices = [new("Interface.HoverHelp", "Old.", SettingsHarness.Now.AddHours(-2))]);
+        var w = h.Window;
+        Click(w.btnCloseInfoBar);
+        using var temp = new TempFolder();
+        var file = Path.Combine(temp.Path, "other.jsonc");
+        var other = AppConfig.CreateDefault();
+        other.ChangeNotices = [new("Providers.Default", "New: imported.", SettingsHarness.Now.AddHours(-1))];
+        File.WriteAllText(file, ConfigFormat.Serialize(other, programPath: null));
+
+        w.ImportFrom(file);
+
+        Assert.Equal(Visibility.Visible, w.infoBar.Visibility);
+        Assert.Contains("2 changed settings", w.txtInfoBar.Text, StringComparison.Ordinal); // both stay highlighted
+    });
+
+    [Fact]
+    public void Dismissed_is_written_only_when_true_and_left_out_of_exports() => UiThread.Run(() =>
+    {
+        using var h = new SettingsHarness(config => config.ChangeNotices = [new("Interface.HoverHelp", "New.", SettingsHarness.Now)]);
+        Assert.DoesNotContain("\"Dismissed\"", File.ReadAllText(h.Store.FilePath), StringComparison.Ordinal);
+        Click(h.Window.btnCloseInfoBar);
+        Assert.Contains("\"Dismissed\": true", File.ReadAllText(h.Store.FilePath), StringComparison.Ordinal);
+
+        using var temp = new TempFolder();
+        var export = Path.Combine(temp.Path, "export.jsonc");
+        h.Store.ExportTo(export);
+        Assert.DoesNotContain("\"Dismissed\"", File.ReadAllText(export), StringComparison.Ordinal);
     });
 
     [Fact]

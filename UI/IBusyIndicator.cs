@@ -11,4 +11,10 @@ internal interface IBusyIndicator : IDisposable
 
     /// <summary>The rewrite finished: the indicator may show that briefly, then it disposes itself.</summary>
     void Complete();
+
+    /// <summary>
+    /// The rewrite waits for a network connection, or no longer does. A wait longer than <see cref="Core.WaitClock.ShowAfter"/>
+    /// turns the indicator yellow, and the progress bar doesn't count it.
+    /// </summary>
+    void SetNetworkWait(bool waiting);
 }

@@ -215,11 +215,10 @@ internal sealed class FakeProvider : ITextProvider
 
 internal sealed class FakeUi : IOperationUi
 {
-    public List<(string Message, NotificationKind Kind)> Notifications { get; } = [];
+    public List<(string Message, NotificationKind Kind, string? Detail)> Notifications { get; } = [];
     /// <summary>The mode the popup returns; null cancels it.</summary>
     public string? ModeChoice { get; set; } = DefaultModes.GrammarId;
     public IReadOnlyList<ModeChoice> OfferedModes { get; private set; } = [];
-    public List<string> TooLongWarnings { get; } = [];
     public List<(LengthCheck Check, bool CanPaste)> LengthQuestions { get; } = [];
     public LengthDecision LengthAnswer { get; set; } = LengthDecision.Discard;
     public bool ConfirmSend { get; set; } = true;
@@ -233,8 +232,6 @@ internal sealed class FakeUi : IOperationUi
         OfferedModes = modes;
         return Task.FromResult(ModeChoice);
     }
-
-    public void WarnTooLong(string message) => TooLongWarnings.Add(message);
 
     /// <summary>Runs while the length question is open, before it is answered: to model a click or key press then.</summary>
     public Action? WhileAskingAboutLength { get; set; }
@@ -254,16 +251,24 @@ internal sealed class FakeUi : IOperationUi
         return Task.FromResult(ConfirmSend);
     }
 
-    public void Notify(string message, NotificationKind kind, IntPtr sourceWindow)
+    public void Notify(string message, NotificationKind kind, IntPtr sourceWindow, string? detail = null)
     {
         lock (Notifications)
         {
-            Notifications.Add((message, kind));
+            Notifications.Add((message, kind, detail));
             BusyAtNotify.Add(Busy);
         }
     }
 
     public void LastResultChanged(bool available) { }
+
+    /// <summary>What the working indicator was told about network waits, in order.</summary>
+    public List<bool> NetworkWaits { get; } = [];
+
+    public void SetNetworkWait(bool waiting)
+    {
+        lock (NetworkWaits) NetworkWaits.Add(waiting);
+    }
 
     public int Busy { get; private set; }
     public int BusyStarts { get; private set; }

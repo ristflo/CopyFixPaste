@@ -162,6 +162,12 @@ internal sealed class InterfaceSettings
     public bool HoverHelp { get; set; } = true;
     public WorkingIndicator WorkingIndicator { get; set; } = WorkingIndicator.Spinner;
 
+    /// <summary>
+    /// The notifications that only confirm, such as "Rewritten". A result only on the clipboard and an error are
+    /// shown either way. Files without it, from 2.1 and earlier, get the default.
+    /// </summary>
+    public bool ShowNotifications { get; set; } = true;
+
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 

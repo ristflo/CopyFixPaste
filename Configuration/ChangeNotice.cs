@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CopyFixPaste.Configuration;
 
 /// <summary>
@@ -5,7 +7,12 @@ namespace CopyFixPaste.Configuration;
 /// example "Shortcuts.MainShortcutBehavior", or "Modes[*].Thinking" for every mode; the Settings window uses
 /// the same string as the field's key to highlight it.
 /// </summary>
-internal sealed record ChangeNotice(string Field, string Message, DateTimeOffset Since);
+/// <param name="Dismissed">
+/// The user closed the Settings info bar that announced it. It still highlights its field until it expires, but no
+/// longer shows the info bar. Written only when true.
+/// </param>
+internal sealed record ChangeNotice(string Field, string Message, DateTimeOffset Since,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Dismissed = false);
 
 /// <summary>How long a change notice highlights its field, and which notices still do.</summary>
 internal static class ChangeNotices

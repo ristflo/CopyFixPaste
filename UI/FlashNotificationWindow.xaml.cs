@@ -19,17 +19,18 @@ internal partial class FlashNotificationWindow : Window
         InitializeComponent();
         _sourceWindow = sourceWindow;
         NotificationText.Text = message;
-        Frame.Background = new SolidColorBrush(kind switch
-        {
-            NotificationKind.Success => Color.FromArgb(0xEE, 0x2E, 0x6B, 0x3A),
-            NotificationKind.Warning => Color.FromArgb(0xEE, 0x7A, 0x5A, 0x12),
-            NotificationKind.Error => Color.FromArgb(0xEE, 0x8A, 0x2B, 0x2B),
-            _ => Color.FromArgb(0xEE, 0x33, 0x33, 0x33),
-        });
+        var (background, foreground) = Palette(kind);
+        Frame.Background = new SolidColorBrush(background);
+        NotificationText.Foreground = new SolidColorBrush(foreground);
 
         var timer = new DispatcherTimer
         {
-            Interval = kind is NotificationKind.Warning or NotificationKind.Error ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(2),
+            Interval = kind switch
+            {
+                NotificationKind.Error => TimeSpan.FromSeconds(4),
+                NotificationKind.ClipboardOnly => TimeSpan.FromSeconds(3),
+                _ => TimeSpan.FromSeconds(2),
+            },
         };
         timer.Tick += (_, _) =>
         {
@@ -48,6 +49,18 @@ internal partial class FlashNotificationWindow : Window
             timer.Start();
         };
     }
+
+    /// <summary>
+    /// Muted colours, slightly see-through: a forest green, a soft sand yellow with dark text, a brick red and a
+    /// grey. Each text has a contrast of at least 4.5:1 on its colour.
+    /// </summary>
+    internal static (Color Background, Color Foreground) Palette(NotificationKind kind) => kind switch
+    {
+        NotificationKind.Success => (Color.FromArgb(0xEE, 0x2E, 0x6B, 0x3A), Colors.White),
+        NotificationKind.ClipboardOnly => (Color.FromArgb(0xF2, 0xDD, 0xC2, 0x6E), Color.FromRgb(0x3D, 0x32, 0x12)),
+        NotificationKind.Error => (Color.FromArgb(0xEE, 0xB0, 0x4A, 0x45), Colors.White),
+        _ => (Color.FromArgb(0xEE, 0x33, 0x33, 0x33), Colors.White),
+    };
 
     protected override void OnSourceInitialized(EventArgs e)
     {

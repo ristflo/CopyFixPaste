@@ -45,7 +45,9 @@ public class OperationCoordinatorTests
         Assert.Empty(provider.Inputs);
         Assert.Equal("OLD", clipboard.Text);
         Assert.Equal(0, clipboard.Writes);
-        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Warning);
+        var problem = Assert.Single(ui.Notifications);
+        Assert.Equal((NotificationTexts.Error, NotificationKind.Error), (problem.Message, problem.Kind));
+        Assert.Equal(CaptureResult.Fail(Enum.Parse<CaptureFailure>(failure)).FailureMessage, problem.Detail);
     }
 
     [Fact]
@@ -89,7 +91,8 @@ public class OperationCoordinatorTests
 
         Assert.Same(image, clipboard.Content);
         Assert.Equal("FIXED", coordinator.LastResult);
-        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Warning && n.Message.Contains("Copy last result"));
+        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Error && n.Message == NotificationTexts.Error
+                                               && n.Detail!.Contains("Copy last result"));
 
         // The explicit action publishes it.
         await coordinator.CopyLastResultAsync();
@@ -129,7 +132,7 @@ public class OperationCoordinatorTests
 
         Assert.Equal("NEW", clipboard.Text);
         Assert.Equal(0, clipboard.Writes);
-        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Error);
+        Assert.Equal([(NotificationTexts.Error, NotificationKind.Error, LlmResult.Fail(LlmFailure.Network).UserMessage)], ui.Notifications);
     }
 
     [Fact]
@@ -273,7 +276,9 @@ public class OperationCoordinatorTests
 
         Assert.Equal("NEW".ToUpperInvariant(), clipboard.Text);
         Assert.Empty(env.Pastes);
-        Assert.Contains(ui.Notifications, n => n.Message.Contains("Ctrl+V"));
+        var onClipboard = Assert.Single(ui.Notifications);
+        Assert.Equal((NotificationTexts.ClipboardOnly, NotificationKind.ClipboardOnly), (onClipboard.Message, onClipboard.Kind));
+        Assert.Contains("Ctrl+V", onClipboard.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -344,7 +349,7 @@ public class OperationCoordinatorTests
         Assert.Equal(0, clipboard.Writes);
         Assert.Empty(env.Pastes);
         Assert.Equal(0, ui.Busy);
-        Assert.Equal([("Cancelled", NotificationKind.Info)], ui.Notifications);
+        Assert.Equal([("Cancelled", NotificationKind.Info, (string?)null)], ui.Notifications);
     }
 
     [Fact]
@@ -474,9 +479,10 @@ public class OperationCoordinatorTests
         Assert.Equal("new", clipboard.Text);
         Assert.Equal(0, clipboard.Writes);
         Assert.Empty(env.Pastes);
-        var warning = Assert.Single(ui.TooLongWarnings);
-        Assert.Contains("too long for tiny-model", warning);
-        Assert.Contains("Nothing was changed", warning);
+        var problem = Assert.Single(ui.Notifications);
+        Assert.Equal((NotificationTexts.Error, NotificationKind.Error), (problem.Message, problem.Kind));
+        Assert.Contains("too long for tiny-model", problem.Detail);
+        Assert.Contains("Nothing was changed", problem.Detail);
         Assert.Equal(0, ui.Busy);
     }
 
@@ -489,7 +495,7 @@ public class OperationCoordinatorTests
         await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
 
         Assert.Equal(["NEW"], provider.Inputs);
-        Assert.Empty(ui.TooLongWarnings);
+        Assert.DoesNotContain(ui.Notifications, n => n.Kind == NotificationKind.Error);
     }
 
     [Fact]
@@ -503,7 +509,7 @@ public class OperationCoordinatorTests
         Assert.Equal(0, clipboard.Writes);
         Assert.Empty(env.Pastes);
         Assert.Null(coordinator.LastResult);
-        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Error && n.Message.Contains("Nothing was changed"));
+        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.Error && n.Detail!.Contains("Nothing was changed"));
     }
 
     private static string LongText => string.Join(" ", Enumerable.Repeat("word", 120)); // 599 characters
@@ -577,8 +583,9 @@ public class OperationCoordinatorTests
         Assert.True(Assert.Single(ui.LengthQuestions).CanPaste);
         Assert.Equal("Short.", clipboard.Text);
         Assert.Empty(env.Pastes);
-        Assert.Contains(ui.Notifications, n => n.Message.StartsWith("Result copied, not pasted: you clicked or typed while the question was open",
-            StringComparison.Ordinal) && n.Message.Contains("Ctrl+V", StringComparison.Ordinal));
+        Assert.Contains(ui.Notifications, n => n.Kind == NotificationKind.ClipboardOnly && n.Message == NotificationTexts.ClipboardOnly
+            && n.Detail!.StartsWith("Result copied, not pasted: you clicked or typed while the question was open", StringComparison.Ordinal)
+            && n.Detail.Contains("Ctrl+V", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -644,5 +651,70 @@ public class OperationCoordinatorTests
 
         Assert.Empty(ui.LengthQuestions);
         Assert.StartsWith("Word", clipboard.Text);
+    }
+
+    // ---------------- Notifications ----------------
+
+    private static AppConfig NotificationsOff()
+    {
+        var config = AppConfig.CreateDefault();
+        config.Interface.ShowNotifications = false;
+        return config;
+    }
+
+    [Fact]
+    public async Task With_notifications_off_a_done_or_cancelled_rewrite_shows_nothing()
+    {
+        var (coordinator, _, provider, ui, env) = CreateWithPaste(NotificationsOff());
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+        Assert.Single(env.Pastes);
+
+        var release = new TaskCompletionSource<LlmResult>();
+        provider.Behavior = (_, _) => release.Task;
+        var run = coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+        coordinator.Cancel();
+        release.SetResult(LlmResult.Ok("X"));
+        await run;
+
+        provider.Behavior = (t, _) => Task.FromResult(LlmResult.Ok(t)); // no changes needed
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Empty(ui.Notifications);
+    }
+
+    [Fact]
+    public async Task With_notifications_off_a_result_only_on_the_clipboard_and_an_error_are_still_shown()
+    {
+        var (coordinator, _, provider, ui, env) = CreateWithPaste(NotificationsOff());
+        provider.Behavior = (t, _) =>
+        {
+            env.UserInput!(); // typed while waiting: copied, not pasted
+            return Task.FromResult(LlmResult.Ok(t.ToUpperInvariant()));
+        };
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        provider.Behavior = (_, _) => Task.FromResult(LlmResult.Fail(LlmFailure.Timeout));
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal([
+            (NotificationTexts.ClipboardOnly, NotificationKind.ClipboardOnly),
+            (NotificationTexts.Error, NotificationKind.Error),
+        ], ui.Notifications.Select(n => (n.Message, n.Kind)));
+        Assert.Equal("The provider timed out.", ui.Notifications[1].Detail);
+    }
+
+    [Fact]
+    public async Task A_failed_paste_keystroke_leaves_the_new_text_on_the_clipboard_and_says_so()
+    {
+        var (coordinator, clipboard, _, ui, env) = CreateWithPaste();
+        env.PasteAccepted = false;
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection));
+
+        Assert.Equal("NEW", clipboard.Text);
+        var notification = Assert.Single(ui.Notifications);
+        Assert.Equal((NotificationTexts.ClipboardOnly, NotificationKind.ClipboardOnly), (notification.Message, notification.Kind));
+        Assert.Contains("Windows blocked the paste keystroke", notification.Detail, StringComparison.Ordinal);
     }
 }

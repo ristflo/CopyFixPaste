@@ -135,13 +135,27 @@ internal partial class SettingsWindow
         config.ChangeNotices = [.. ChangeNotices.Active(saved.ChangeNotices, _ctx.Time.GetLocalNow()), .. config.ChangeNotices];
         config.ConfigVersion = Math.Max(config.ConfigVersion, saved.ConfigVersion);
         _draft = config;
-        _infoBarClosed = false;
         LoadDraft();
     }
 
     /// <summary>True when the draft differs from the saved config. Call <see cref="ReadForm"/> first.</summary>
-    private bool HasUnsavedChanges() =>
-        JsonSerializer.Serialize(_draft, ConfigFormat.Options) != JsonSerializer.Serialize(_ctx.Store.Current, ConfigFormat.Options);
+    private bool HasUnsavedChanges() => Comparable(_draft) != Comparable(_ctx.Store.Current);
+
+    /// <summary>
+    /// The config as JSON without what a save sets by itself (when and by which version, the upgrade history, the
+    /// change notices), so the app writing its own state while the window is open is no change.
+    /// </summary>
+    private static string Comparable(AppConfig config)
+    {
+        var copy = config.Clone();
+        copy.CreatedAt = null;
+        copy.CreatedWithApp = "";
+        copy.ModifiedAt = null;
+        copy.ModifiedWithApp = "";
+        copy.UpgradeHistory = [];
+        copy.ChangeNotices = [];
+        return JsonSerializer.Serialize(copy, ConfigFormat.Options);
+    }
 
     private void RefreshConfigInfo()
     {

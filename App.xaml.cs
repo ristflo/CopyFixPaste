@@ -242,7 +242,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
 
     private void CreateTrayIcon()
     {
-        _notifyIcon = new Forms.NotifyIcon { Text = $"CopyFixPaste {AppInfo.Version}" };
+        _notifyIcon = new Forms.NotifyIcon { Text = TrayText };
 
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Rewrite clipboard", null, (_, _) => RunSafe(new OperationRequest(CaptureSource.Clipboard)));
@@ -824,18 +824,6 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         return await prompt.AskAsync(cancellationToken) == 0 && !cancellationToken.IsCancellationRequested;
     }
 
-    public void WarnTooLong(string message)
-    {
-        try
-        {
-            _ = new PointerPromptWindow(message, ["OK"], timeout: TimeSpan.FromSeconds(8)).AskAsync(CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            Diagnostics.Error("notify", ex);
-        }
-    }
-
     public async Task<LengthDecision> AskAboutLengthAsync(LengthCheck check, bool canPaste, CancellationToken cancellationToken)
     {
         // Non-activating, so the keyboard focus stays where the result would be pasted.
@@ -859,8 +847,9 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         return Task.FromResult(window.ShowDialog() == true && !cancellationToken.IsCancellationRequested);
     }
 
-    public void Notify(string message, NotificationKind kind, IntPtr sourceWindow)
+    public void Notify(string message, NotificationKind kind, IntPtr sourceWindow, string? detail = null)
     {
+        ShowLastOutcome(kind, detail);
         try
         {
             new FlashNotificationWindow(message, kind, sourceWindow).Show();
@@ -870,6 +859,23 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
             Diagnostics.Error("notify", ex);
         }
     }
+
+    /// <summary>
+    /// The short notifications don't say why; the tray icon's tooltip does, until the next rewrite is done. Windows
+    /// shows at most 127 characters of it.
+    /// </summary>
+    private void ShowLastOutcome(NotificationKind kind, string? detail)
+    {
+        if (_notifyIcon is null) return;
+        var text = TrayText;
+        if (kind is NotificationKind.Error or NotificationKind.ClipboardOnly && !string.IsNullOrEmpty(detail))
+            text = $"{TrayText}\n{(kind == NotificationKind.Error ? "Last error" : "Last rewrite")}: {detail}";
+        else if (kind != NotificationKind.Success)
+            return; // "Cancelled" and the like keep the reason of the last problem
+        _notifyIcon.Text = text.Length <= 127 ? text : text[..126] + "…";
+    }
+
+    private static string TrayText => $"CopyFixPaste {AppInfo.Version}";
 
     public void LastResultChanged(bool available)
     {
@@ -903,6 +909,23 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
                 _busyIndicator = null;
                 indicator?.Complete();
             }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("busy", ex);
+        }
+    }
+
+    public void SetNetworkWait(bool waiting)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => SetNetworkWait(waiting));
+            return;
+        }
+        try
+        {
+            _busyIndicator?.SetNetworkWait(waiting);
         }
         catch (Exception ex)
         {

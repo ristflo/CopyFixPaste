@@ -108,8 +108,14 @@ public sealed class SettingsAccessibilityTests
         var order = TabOrder(w, w.tabShortcuts, w.txtSelectionHotkey, 3);
         Assert.Equal([w.txtSelectionHotkey, ClearButtonOf(w.txtSelectionHotkey), w.txtClipboardHotkey], order);
 
-        // After the provider's fields, Tab goes to Check connection, then to Save.
+        // After the provider's fields, Tab goes to Check connection, then to Close while nothing changed, and to Save
+        // once something did.
         w.lstProviders.SelectedIndex = 0;
+        order = TabOrder(w, w.tabProviders, w.txtLocalUrl, 4);
+        Assert.Equal([w.txtLocalUrl, w.cmbLocalModel, w.btnCheck, w.btnCancel], order);
+
+        w.txtLocalUrl.Text = "http://127.0.0.1:8081/v1";
+        w.RefreshSaveButton();
         order = TabOrder(w, w.tabProviders, w.txtLocalUrl, 4);
         Assert.Equal([w.txtLocalUrl, w.cmbLocalModel, w.btnCheck, w.btnSave], order);
     });

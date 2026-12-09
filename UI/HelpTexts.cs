@@ -20,10 +20,10 @@ internal static class HelpTexts
         ["Tabs.App"] = "Start-up, help, updates, the settings file, and the version.",
 
         // Window
-        ["Window.Save"] = "Saves the settings and registers the shortcuts (Ctrl+S). If a shortcut can't be registered, nothing is saved.",
+        ["Window.Save"] = "Saves the settings and registers the shortcuts (Ctrl+S). Shown when you have changed something that can be saved. If a shortcut can't be registered, nothing is saved.",
         ["Window.Cancel"] = "Closes the window without saving (Esc).",
         ["Window.ShowChanges"] = "Lists what the update of the settings changed.",
-        ["Window.InfoBarClose"] = "Hides this bar. The changed settings stay highlighted.",
+        ["Window.InfoBarClose"] = "Hides this bar for good; it comes back only for a later update of the settings. The changed settings stay highlighted.",
 
         // Modes
         ["Modes.List"] = "Drag a mode, or press Alt+Up or Alt+Down, to change the order. The popup lists the modes in this order, " +
@@ -119,6 +119,10 @@ internal static class HelpTexts
         // App
         ["App.StartWithWindows"] = "A Windows setting, listed in Windows Settings > Apps > Startup. After moving CopyFixPaste.exe, turn it on again.",
         ["Interface.HoverHelp"] = "Shows these explanations when you point at a setting. Warnings are shown either way.",
+        ["Interface.ShowNotifications"] = "A short green notification at the bottom right says when a rewrite is done, and a grey one when it " +
+                                          "was cancelled or changed nothing. Two are shown either way: yellow \"New text on clipboard\" when " +
+                                          "the result couldn't replace your text, and red \"Error\" when something went wrong. Point at the " +
+                                          "tray icon to see why.",
         ["Interface.WorkingIndicator"] = "What shows at the pointer while a rewrite runs: a spinner, or a progress bar that fills " +
                                          "according to how long rewrites usually take.",
         ["Updates.CheckAutomatically"] = "Asks GitHub once a day whether a new version exists, and offers it: install it, skip this version, or be " +

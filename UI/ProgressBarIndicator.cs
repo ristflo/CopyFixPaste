@@ -9,7 +9,9 @@ namespace CopyFixPaste;
 
 /// <summary>
 /// A thin progress bar below the mouse pointer while a rewrite runs, filled from left to right by the completion
-/// estimate. Like the spinner it never takes focus and lets clicks through.
+/// estimate. Like the spinner it never takes focus and lets clicks through. Time spent waiting for a network
+/// connection doesn't count, so the bar stands still then; a wait longer than <see cref="WaitClock.ShowAfter"/> turns
+/// it yellow.
 /// </summary>
 /// <remarks>
 /// Built for minimal cost, the same way as <see cref="BusyCursorIndicator"/>: one layered window, pixels written
@@ -24,22 +26,24 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
 
     private readonly DispatcherTimer _tick;
     private readonly Stopwatch _clock = new();
+    private readonly WaitClock _wait;
     private Stopwatch? _completed;
     private TimeSpan _estimate;
     private IntPtr _hwnd, _screenDc, _memDc, _bitmap, _previousBitmap, _bits;
-    private int[] _track = [], _pixels = [];
+    private int[] _track = [], _waitTrack = [], _pixels = [];
     private ProgressBarGeometry _geometry;
     private RECT _work;
     private IntPtr _monitor;
     private POINT _last;
     private int _fill = -1;
     private int _pointerBaseSize = PointerSize.DefaultBaseSize;
-    private bool _disposed, _bitmapFailed;
+    private bool _disposed, _bitmapFailed, _waitShown;
 
     public ProgressBarIndicator()
     {
         _tick = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(1000.0 / 30) };
         _tick.Tick += (_, _) => Update(force: false);
+        _wait = new WaitClock(() => _clock.Elapsed);
     }
 
     /// <summary>For tests: every bitmap fails, as when GDI handles run out. Nothing is drawn then.</summary>
@@ -64,6 +68,7 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
         _pointerBaseSize = PointerBaseSize(); // once per rewrite, not per frame
         _completed = null;
         _clock.Restart();
+        _wait.Restart();
 
         if (_hwnd == IntPtr.Zero)
         {
@@ -84,6 +89,13 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
         {
             Update(force: true);
         }
+    }
+
+    public void SetNetworkWait(bool waiting)
+    {
+        if (_disposed) return;
+        _wait.SetWaiting(waiting);
+        Update(force: false);
     }
 
     public void Complete()
@@ -127,16 +139,21 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
         }
         if (_bitmap == IntPtr.Zero) return; // nothing to draw into
 
-        double progress = _completed is not null ? 1 : CompletionEstimator.Progress(_clock.Elapsed, _estimate);
+        double progress = _completed is not null ? 1 : CompletionEstimator.Progress(_wait.Working, _estimate);
         int fill = ProgressBarPixels.FillWidth(progress, _geometry.Width);
+        bool waitShown = _completed is null && _wait.ShowsWait;
         bool moved = cursor.X != _last.X || cursor.Y != _last.Y;
-        if (!force && !moved && fill == _fill) return;
+        if (!force && !moved && fill == _fill && waitShown == _waitShown) return;
 
-        if (force || fill != _fill)
+        if (force || fill != _fill || waitShown != _waitShown)
         {
-            ProgressBarPixels.Compose(_track, _pixels, _geometry.Width, _geometry.Height, fill);
+            if (waitShown)
+                ProgressBarPixels.Compose(_waitTrack, _pixels, _geometry.Width, _geometry.Height, fill, ProgressBarPixels.WaitFill);
+            else
+                ProgressBarPixels.Compose(_track, _pixels, _geometry.Width, _geometry.Height, fill);
             Marshal.Copy(_pixels, 0, _bits, _pixels.Length);
             _fill = fill;
+            _waitShown = waitShown;
         }
         _last = cursor;
 
@@ -171,6 +188,7 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
         _previousBitmap = SelectObject(_memDc, _bitmap);
         _geometry = geometry;
         _track = ProgressBarPixels.Track(geometry.Width, geometry.Height);
+        _waitTrack = ProgressBarPixels.Track(geometry.Width, geometry.Height, ProgressBarPixels.WaitTrack);
         _pixels = new int[_track.Length];
         _fill = -1;
         return true;
@@ -200,15 +218,15 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
 }
 
 /// <summary>
-/// The bar's size and place in physical pixels: five cursor heights long, 6 DIP thick, its top-left corner below the
+/// The bar's size and place in physical pixels: three and a half cursor heights long, 6 DIP thick, its top-left corner below the
 /// pointer's tip by three quarters of the cursor height plus 4 DIP, so it clears the arrow.
 /// </summary>
 internal readonly record struct ProgressBarGeometry(int Width, int Height, int Below, int Above)
 {
-    public const double ThicknessDip = 6, GapDip = 4;
+    public const double ThicknessDip = 6, GapDip = 4, LengthInCursorHeights = 3.5;
 
     public static ProgressBarGeometry For(int cursorHeight, double scale) => new(
-        Width: 5 * cursorHeight,
+        Width: (int)Math.Round(LengthInCursorHeights * cursorHeight),
         Height: Math.Max(4, (int)Math.Round(ThicknessDip * scale)),
         Below: (int)Math.Round(cursorHeight * 0.75 + GapDip * scale),
         Above: (int)Math.Round(GapDip * scale));
@@ -229,19 +247,21 @@ internal readonly record struct ProgressBarGeometry(int Width, int Height, int B
 /// <summary>
 /// The bar's pixels, premultiplied BGRA, top-down. A white track with a soft dark outline (visible on light and dark
 /// backgrounds) and rounded ends; the accent fill inside it, rounded at both ends too. Anti-aliased by the distance
-/// of each pixel's centre from the rounded shape.
+/// of each pixel's centre from the rounded shape. While a network wait shows, the track is a pale and the fill a
+/// muted yellow. Colours are 0xRRGGBB.
 /// </summary>
 internal static class ProgressBarPixels
 {
     private const double TrackAlpha = 0xF0 / 255.0, OutlineAlpha = 0x55 / 255.0;
-    private const int AccentR = 0x00, AccentG = 0x78, AccentB = 0xD4;
+    public const int White = 0xFFFFFF, Accent = 0x0078D4, WaitTrack = 0xF4E6B4, WaitFill = 0xC4962B;
 
     /// <summary>The fill's width in pixels inside the outline for a progress of 0 to 1.</summary>
     public static int FillWidth(double progress, int width) =>
         (int)Math.Round(Math.Clamp(progress, 0, 1) * Math.Max(0, width - 2));
 
-    public static int[] Track(int width, int height)
+    public static int[] Track(int width, int height, int color = White)
     {
+        int red = (color >> 16) & 0xFF, green = (color >> 8) & 0xFF, blue = color & 0xFF;
         var pixels = new int[width * height];
         for (int y = 0; y < height; y++)
         {
@@ -250,16 +270,18 @@ internal static class ProgressBarPixels
                 double outer = Coverage(x, y, 0, width, 0, height);
                 double inner = Coverage(x, y, 1, width - 1, 1, height - 1);
                 double alpha = inner * TrackAlpha + Math.Max(0, outer - inner) * OutlineAlpha;
-                int white = (int)Math.Round(255 * inner * TrackAlpha);
-                pixels[y * width + x] = Pack(alpha: (int)Math.Round(255 * alpha), r: white, g: white, b: white);
+                double paint = inner * TrackAlpha;
+                pixels[y * width + x] = Pack(alpha: (int)Math.Round(255 * alpha),
+                    r: (int)Math.Round(red * paint), g: (int)Math.Round(green * paint), b: (int)Math.Round(blue * paint));
             }
         }
         return pixels;
     }
 
-    /// <summary>Writes the track with <paramref name="fill"/> pixels of accent from the left into <paramref name="target"/>.</summary>
-    public static void Compose(int[] track, int[] target, int width, int height, int fill)
+    /// <summary>Writes the track with <paramref name="fill"/> pixels of <paramref name="color"/> from the left into <paramref name="target"/>.</summary>
+    public static void Compose(int[] track, int[] target, int width, int height, int fill, int color = Accent)
     {
+        int red = (color >> 16) & 0xFF, green = (color >> 8) & 0xFF, blue = color & 0xFF;
         Array.Copy(track, target, track.Length);
         if (fill <= 0) return;
 
@@ -278,9 +300,9 @@ internal static class ProgressBarPixels
                 double keep = 1 - cover;
                 target[i] = Pack(
                     alpha: (int)Math.Round(255 * cover + ((under >> 24) & 0xFF) * keep),
-                    r: (int)Math.Round(AccentR * cover + ((under >> 16) & 0xFF) * keep),
-                    g: (int)Math.Round(AccentG * cover + ((under >> 8) & 0xFF) * keep),
-                    b: (int)Math.Round(AccentB * cover + (under & 0xFF) * keep));
+                    r: (int)Math.Round(red * cover + ((under >> 16) & 0xFF) * keep),
+                    g: (int)Math.Round(green * cover + ((under >> 8) & 0xFF) * keep),
+                    b: (int)Math.Round(blue * cover + (under & 0xFF) * keep));
             }
         }
     }

@@ -15,7 +15,7 @@ internal enum ContextCheckReason
 internal sealed record ContextCheck(bool Fits, int Needed, int Available, string Unit, string Model,
     ContextCheckReason Reason = ContextCheckReason.InputContext)
 {
-    /// <summary>The warning shown at the pointer when the text doesn't fit. Nothing was sent at that point.</summary>
+    /// <summary>Why the text was not sent: the detail of the Error notification. Nothing was sent at that point.</summary>
     public string Message => Reason == ContextCheckReason.OutputCap
         ? $"This text is too long for one rewrite: the answer would need about {Needed:N0} tokens, and a rewrite can have at most " +
           $"{Available:N0}. Nothing was changed. Select less text."

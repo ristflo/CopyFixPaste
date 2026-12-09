@@ -54,13 +54,15 @@ internal sealed class AppConfig
 
     /// <summary>
     /// Clears what describes this copy on this computer rather than the user's choices: whether the install question
-    /// was answered, the last update check and a skipped version. Exports and loaded files leave them out.
+    /// was answered, the last update check, a skipped version and which change notices the user dismissed. Exports
+    /// and loaded files leave them out.
     /// </summary>
     public void ClearMachineState()
     {
         Installation.AskedAt = null;
         Updates.LastCheck = null;
         Updates.SkippedVersion = "";
+        ChangeNotices = [.. ChangeNotices.Select(n => n with { Dismissed = false })];
     }
 
     public Mode? FindMode(string? id) => id is null ? null : Modes.FirstOrDefault(m => m.Id == id);

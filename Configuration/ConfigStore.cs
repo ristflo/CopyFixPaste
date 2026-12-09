@@ -70,6 +70,13 @@ internal sealed class ConfigStore
     /// </summary>
     public bool IsProvisional { get; private set; }
 
+    /// <summary>
+    /// The settings in use are not in the file (a restored backup, or defaults after a failed or missing read), and
+    /// the user was told they are written when saved in Settings. Not for a newer version's file, which stays as it is
+    /// until a change is saved.
+    /// </summary>
+    public bool WaitsForSave => IsProvisional && _newerVersion is null;
+
     /// <summary>The config file or its backup is on the disk.</summary>
     public bool FileOrBackupExists => File.Exists(FilePath) || File.Exists(BackupPath(FilePath));
 

@@ -24,17 +24,21 @@ internal sealed class ProviderRouter : ITextProvider
         http.Timeout = Timeout.InfiniteTimeSpan; // deadlines are applied per call
         _local = new LocalModelProvider(http);
         _gemini = new GeminiProvider(http);
-        _anthropic = anthropic ?? new AnthropicProvider();
+        _anthropic = anthropic ?? new AnthropicProvider(http); // the shared client, so its network waits are seen too
         _cli = cli ?? new ClaudeCliProvider();
         _agy = agy ?? new AntigravityCliProvider();
     }
 
-    /// <summary>The client used outside tests. See <see cref="LocalhostConnector"/> for the connect callback.</summary>
-    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler
+    /// <summary>
+    /// The client used outside tests. See <see cref="LocalhostConnector"/> for how it connects, and
+    /// <see cref="NetworkWaitHandler"/> for how a rewrite learns that it waits for a connection.
+    /// </summary>
+    public static HttpClient CreateHttpClient() => new(new NetworkWaitHandler(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-        ConnectCallback = LocalhostConnector.ConnectAsync,
-    });
+        ConnectCallback = NetworkWaitHandler.ConnectAsync,
+        PlaintextStreamFilter = NetworkWaitHandler.ConnectedAsync,
+    }));
 
     public async Task<LlmResult> ProcessAsync(RewriteRequest request, ProviderSettings providers, CancellationToken ct)
     {

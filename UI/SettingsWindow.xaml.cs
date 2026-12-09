@@ -4,9 +4,11 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using CopyFixPaste.Configuration;
 using CopyFixPaste.Services;
 using CopyFixPaste.Services.Llm;
@@ -77,9 +79,12 @@ internal partial class SettingsWindow : Window
 
         tabs.SelectionChanged += Tabs_SelectionChanged;
         WatchModelText(true);
+        WatchEdits();
+        RefreshSaveButton();
         Deactivated += (_, _) => EndRecording();
         Closed += (_, _) =>
         {
+            _closed = true;
             WatchModelText(false);
             EndRecording();
             _checkCts?.Cancel();
@@ -147,6 +152,7 @@ internal partial class SettingsWindow : Window
             chkStatistics.IsChecked = c.Statistics.Enabled;
             chkStartWithWindows.IsChecked = _startsWithWindows;
             chkHoverHelp.IsChecked = c.Interface.HoverHelp;
+            chkNotifications.IsChecked = c.Interface.ShowNotifications;
             SelectByTag(cmbIndicator, c.Interface.WorkingIndicator.ToString());
             chkCheckUpdates.IsChecked = c.Updates.CheckAutomatically;
             chkInstallUpdates.IsChecked = c.Updates.InstallAutomatically;
@@ -164,6 +170,7 @@ internal partial class SettingsWindow : Window
         RefreshShortcutWarnings();
         RefreshConfigInfo();
         RefreshNotices();
+        ScheduleSaveRefresh();
     }
 
     /// <summary>Copies the controls that are not written through into the draft. Returns parse problems Validate can't see.</summary>
@@ -193,6 +200,7 @@ internal partial class SettingsWindow : Window
 
         c.Statistics.Enabled = chkStatistics.IsChecked == true;
         c.Interface.HoverHelp = chkHoverHelp.IsChecked == true;
+        c.Interface.ShowNotifications = chkNotifications.IsChecked == true;
         c.Interface.WorkingIndicator = Enum.TryParse<WorkingIndicator>(SelectedTag(cmbIndicator), out var indicator) ? indicator : WorkingIndicator.Spinner;
         c.Updates.CheckAutomatically = chkCheckUpdates.IsChecked == true;
         c.Updates.InstallAutomatically = chkInstallUpdates.IsChecked == true;
@@ -223,13 +231,18 @@ internal partial class SettingsWindow : Window
 
     // ---------------- Save and cancel ----------------
 
-    private void Save_Executed(object sender, ExecutedRoutedEventArgs e) => Save();
+    /// <summary>Ctrl+S: nothing when there is nothing to save; otherwise Save, which tells what to fix first.</summary>
+    private void Save_Executed(object sender, ExecutedRoutedEventArgs e)
+    {
+        EndRecording();
+        if (HasAnyChange() || _ctx.Store.WaitsForSave) Save();
+    }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e) => Save();
 
-    private void Save()
+    /// <summary>Why the settings can't be saved as they are: fields that can't be read, values that aren't valid, missing API keys.</summary>
+    private List<string> SaveProblems()
     {
-        EndRecording();
         var problems = ReadForm();
         problems.AddRange(_draft.Validate());
 
@@ -239,10 +252,16 @@ internal partial class SettingsWindow : Window
             if (ProviderIds.CredentialId(provider) is { } credentialId && !WillHaveKey(credentialId))
                 problems.Add($"Enter an API key for {ProviderIds.DisplayName(provider)} or choose another provider.");
         }
+        return [.. problems.Distinct()];
+    }
 
+    private void Save()
+    {
+        EndRecording();
+        var problems = SaveProblems();
         if (problems.Count > 0)
         {
-            ShowStatus(string.Join(Environment.NewLine, problems.Distinct()));
+            ShowStatus(string.Join(Environment.NewLine, problems));
             return;
         }
 
@@ -350,6 +369,61 @@ internal partial class SettingsWindow : Window
                 ((chkWindowsHistory.IsChecked == true) != before.History || (chkWindowsSync.IsChecked == true) != before.Sync));
     }
 
+    // ---------------- The Save button ----------------
+
+    private bool _saveRefreshPending, _closed;
+
+    /// <summary>
+    /// Set while the status line shows a message of the window's own (a failed save, an import): the changes as they
+    /// were then. The message stays until they change; then the line says why Save is hidden, or is cleared.
+    /// </summary>
+    private string? _statusChanges;
+
+    /// <summary>Any edit, choice or button click refreshes the Save button once the window is idle; several in a row make one refresh.</summary>
+    private void WatchEdits()
+    {
+        var edited = new RoutedEventHandler((_, _) => ScheduleSaveRefresh());
+        foreach (var routedEvent in new[] { TextBoxBase.TextChangedEvent, ToggleButton.CheckedEvent, ToggleButton.UncheckedEvent,
+                     Selector.SelectionChangedEvent, PasswordBox.PasswordChangedEvent, ButtonBase.ClickEvent })
+            AddHandler(routedEvent, edited, handledEventsToo: true);
+    }
+
+    private void ScheduleSaveRefresh()
+    {
+        if (_saveRefreshPending || _closed) return;
+        _saveRefreshPending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, RefreshSaveButton);
+    }
+
+    /// <summary>
+    /// Shows Save only when something changed (or the settings in use still wait to be written to the file) and it can
+    /// be saved as it is. When it can't, the status line says what to fix. Cancel reads Close while nothing would be lost.
+    /// </summary>
+    internal void RefreshSaveButton()
+    {
+        _saveRefreshPending = false;
+        if (_closed || _loading) return;
+        var problems = SaveProblems();
+        bool changed = HasAnyChange();
+        bool wantsSave = changed || _ctx.Store.WaitsForSave;
+        btnSave.Visibility = VisibleIf(wantsSave && problems.Count == 0);
+        btnCancel.Content = changed ? "Cancel" : "Close";
+
+        var changes = ChangeFingerprint();
+        if (_statusChanges == changes) return;
+        _statusChanges = null;
+        SetStatus(wantsSave && problems.Count > 0 ? string.Join(Environment.NewLine, problems) : "", StatusKind.Error);
+    }
+
+    /// <summary>Everything a save would write, as one string: the settings, the typed or removed keys and the Windows settings.</summary>
+    private string ChangeFingerprint()
+    {
+        ReadForm();
+        return string.Join("|", Comparable(_draft), pwdAnthropic.Password.Length, pwdGemini.Password.Length,
+            string.Join(",", _keysToRemove.Order(StringComparer.Ordinal)),
+            chkStartWithWindows.IsChecked, chkWindowsHistory.IsChecked, chkWindowsSync.IsChecked);
+    }
+
     /// <summary>Esc closes the "Show changes" list first, not the window.</summary>
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
@@ -371,12 +445,15 @@ internal partial class SettingsWindow : Window
 
     // ---------------- Change notices ----------------
 
-    /// <summary>Highlights the fields of the active change notices and lists them in the info bar.</summary>
+    /// <summary>
+    /// Highlights the fields of the active change notices and lists them in the info bar. The bar shows while one of
+    /// them was not dismissed with its close button.
+    /// </summary>
     private void RefreshNotices()
     {
         var now = _ctx.Time.GetLocalNow();
         var active = ChangeNotices.Active(_draft.ChangeNotices, now);
-        infoBar.Visibility = VisibleIf(active.Count > 0 && !_infoBarClosed);
+        infoBar.Visibility = VisibleIf(active.Any(n => !n.Dismissed));
         if (active.Count > 0)
         {
             var until = active.Max(n => n.Since) + ChangeNotices.Lifetime;
@@ -405,14 +482,20 @@ internal partial class SettingsWindow : Window
         if (_providerItems.Any(p => p.HasNotice != ProviderHasNotice(p.Id))) RefreshProviderBadges();
     }
 
-    private bool _infoBarClosed;
-
+    /// <summary>
+    /// Closes the info bar for good: its notices are marked dismissed in the draft and in the saved file at once, as
+    /// state the app keeps, so neither Cancel nor a later window brings it back. The fields stay highlighted.
+    /// </summary>
     private void CloseInfoBar_Click(object sender, RoutedEventArgs e)
     {
-        _infoBarClosed = true;
+        changesPopup.IsOpen = false;
+        _draft.ChangeNotices = Dismiss(_draft.ChangeNotices);
+        if (_ctx.Store.Current.ChangeNotices.Any(n => !n.Dismissed))
+            _ctx.Store.SaveState(c => c.ChangeNotices = Dismiss(c.ChangeNotices));
         infoBar.Visibility = Visibility.Collapsed;
-    }
 
+        static List<ChangeNotice> Dismiss(List<ChangeNotice> notices) => [.. notices.Select(n => n with { Dismissed = true })];
+    }
 
     private void CollectRows()
     {
@@ -457,7 +540,14 @@ internal partial class SettingsWindow : Window
 
     private enum StatusKind { Error, Success }
 
+    /// <summary>A message of the window's own; it stays until the user changes something (see <see cref="RefreshSaveButton"/>).</summary>
     private void ShowStatus(string message, StatusKind kind = StatusKind.Error)
+    {
+        SetStatus(message, kind);
+        _statusChanges = _loading ? null : ChangeFingerprint();
+    }
+
+    private void SetStatus(string message, StatusKind kind)
     {
         txtStatus.Foreground = (Brush)FindResource(kind == StatusKind.Error ? "ErrorText" : "SuccessText");
         txtStatus.Text = message;

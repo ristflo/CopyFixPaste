@@ -43,15 +43,16 @@
 
     <!-- Tab order: the info bar, the page, then Save and Cancel (the bottom bar is declared first for the docking). -->
     <DockPanel Background="{StaticResource WindowBackground}" KeyboardNavigation.TabNavigation="Local">
-        <!-- Bottom bar: status, Save, Cancel -->
+        <!-- Bottom bar: status, Save, Cancel. Save is shown only while there is something it can save; Cancel reads
+             Close while there is nothing to lose (RefreshSaveButton). -->
         <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Separator}"
                 BorderThickness="0,1,0,0" Padding="16,10">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                             KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2">
-                    <Button x:Name="btnSave" Content="_Save" Style="{StaticResource AccentButton}" MinWidth="88"
-                            local:Help.Key="Window.Save" Click="SaveButton_Click"/>
-                    <Button Content="Cancel" MinWidth="88" Margin="8,0,0,0" IsCancel="True" local:Help.Key="Window.Cancel"
+                    <Button x:Name="btnSave" Content="_Save" Style="{StaticResource AccentButton}" MinWidth="88" Margin="0,0,8,0"
+                            Visibility="Collapsed" local:Help.Key="Window.Save" Click="SaveButton_Click"/>
+                    <Button x:Name="btnCancel" Content="Close" MinWidth="88" IsCancel="True" local:Help.Key="Window.Cancel"
                             Click="CancelButton_Click"/>
                 </StackPanel>
                 <TextBlock x:Name="txtStatus" VerticalAlignment="Center" TextWrapping="Wrap" MaxHeight="48"
@@ -64,7 +65,7 @@
                 BorderBrush="{StaticResource Separator}" BorderThickness="0,0,0,1" Visibility="Collapsed">
             <DockPanel KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
                 <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE946;" Foreground="{StaticResource Accent}" Margin="0,0,8,0"/>
-                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE711;" Width="24" Height="24" MinHeight="0"
+                <Button x:Name="btnCloseInfoBar" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE711;" Width="24" Height="24" MinHeight="0"
                         Background="Transparent" BorderThickness="0" AutomationProperties.Name="Close the info bar"
                         local:Help.Key="Window.InfoBarClose" Click="CloseInfoBar_Click"/>
                 <!-- Checked while the popup is open. Not clickable then, so the click that closes the popup (outside it) doesn't
@@ -581,6 +582,9 @@
                         <local:SettingRow local:Help.Key="Interface.HoverHelp">
                             <CheckBox x:Name="chkHoverHelp" Content="Show help when pointing at a setting" Checked="HoverHelp_Changed"
                                       Unchecked="HoverHelp_Changed"/>
+                        </local:SettingRow>
+                        <local:SettingRow local:Help.Key="Interface.ShowNotifications">
+                            <CheckBox x:Name="chkNotifications" Content="Show a notification when a rewrite is done"/>
                         </local:SettingRow>
                         <local:SettingRow Style="{StaticResource Column}" Label="Working indicator" local:Help.Key="Interface.WorkingIndicator">
                             <ComboBox x:Name="cmbIndicator"/>

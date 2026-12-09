@@ -48,7 +48,7 @@ internal sealed record LlmResult(string? Text, LlmFailure Failure, string? Detai
 
     public static LlmResult Fail(LlmFailure failure, string? detail = null) => new(null, failure, detail);
 
-    /// <summary>Concise message for the tray notification.</summary>
+    /// <summary>Why it failed, in one sentence: the detail of the Error notification, shown in the tray icon's tooltip.</summary>
     public string UserMessage => Failure switch
     {
         LlmFailure.None => "Done",

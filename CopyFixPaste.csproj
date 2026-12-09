@@ -5,7 +5,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <!-- Major.minor: raise the minor number for new features, the major one for changes that break
          settings or habits. Shown in the tray icon's tooltip, in Settings and in the exe's properties. -->
-    <Version>2.1</Version>
+    <Version>2.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>CopyFixPaste</Product>
     <Description>Rewrites selected text with an LLM from a global shortcut.</Description>

@@ -61,13 +61,13 @@ Each rewrite uses a mode: a prompt, optionally with its own provider, model and 
 
 The two main shortcuts either use the default mode (Improve text unless you change it) or show a popup at the pointer that lists the modes with the provider and model each would use. In the popup, press a mode's number or its underlined letter, or click it. Esc or a click elsewhere cancels. Each mode can also have two shortcuts of its own: one rewrites the selection, the other the clipboard, with that mode.
 
-A spinner follows the pointer while the provider works, and a short notification reports the outcome. Instead of the spinner, Settings > App offers a progress bar below the pointer. It fills towards the time that rewrites of similar length with the same provider, model and thinking level took before. Until there are enough of them, it uses a typical time for the provider. Starting a new rewrite cancels the one that is running.
+A spinner follows the pointer while the provider works, and a short notification at the bottom right reports the outcome: green **Rewritten** (or **Result copied**) when it is done, yellow **New text on clipboard** when the result couldn't replace your text, and red **Error** when something went wrong, such as a timeout or a text too long for the model. Point at the tray icon to see why for the last yellow or red one. **Show a notification when a rewrite is done** in Settings > App turns off the green and grey ones; yellow and red are always shown. Instead of the spinner, Settings > App offers a progress bar below the pointer. It fills towards the time that rewrites of similar length with the same provider, model and thinking level took before. Until there are enough of them, it uses a typical time for the provider. If opening the connection to the provider takes longer than half a second, because the network is slow or has problems, the spinner and the progress bar turn yellow, and the bar stands still until the connection is made. (The Claude and Antigravity CLIs connect by themselves, so their waits are not shown.) Starting a new rewrite cancels the one that is running.
 
 The tray menu has **Rewrite clipboard**, **Rewrite clipboard with** (a mode), **Copy last result**, **Cancel rewrite**, **Settings** and **Exit**. Click the icon to open Settings; right-click it for the menu. **Copy last result** puts the most recent result back on the clipboard; use it when a result was not copied or you have copied something else since.
 
 ## Settings
 
-Click the tray icon to open Settings. The global shortcuts keep working while it is open and use the saved settings until you save; only while you are recording a shortcut are they switched off, so that the keys you press reach the recorder. **Save** (or Ctrl+S) checks everything first and saves nothing if a shortcut can't be registered.
+Click the tray icon to open Settings. The global shortcuts keep working while it is open and use the saved settings until you save; only while you are recording a shortcut are they switched off, so that the keys you press reach the recorder. **Save** (or Ctrl+S) appears once you have changed something that can be saved; while a value isn't valid, the bottom of the window says what to fix instead. Save saves nothing if a shortcut can't be registered.
 
 | Page | What it holds |
 | --- | --- |
@@ -76,7 +76,7 @@ Click the tray icon to open Settings. The global shortcuts keep working while it
 | Providers | The default provider and each provider's key, URL, path or model. **Check connection** tests the provider selected in the list. |
 | Capture & clipboard | Keystrokes, paste-back, confirmation, the character limit, the apps that get no keystrokes, and the clipboard history settings. |
 | Statistics | Whether rewrites are counted, and the counts: rewrites, words, tokens and the average time, with a chart by day, week, month or year. Point at a column for its details. **Reset statistics…** deletes the counts. |
-| App | Start with Windows, hover help, the working indicator, updates (daily check, **Check for updates**, install, release notes, skip), installation (install, uninstall, delete), the settings file (open, export, import, reset) and the version. |
+| App | Start with Windows, hover help, notifications, the working indicator, updates (daily check, **Check for updates**, install, release notes, skip), installation (install, uninstall, delete), the settings file (open, export, import, reset) and the version. |
 
 Pointing at a setting shows what it does; **Show help when pointing at a setting** turns that off. When the settings format changes (after an update or an import), changed settings are marked **Updated** for three days and their pages carry a dot; the bar at the top lists them.
 
@@ -94,7 +94,7 @@ Rewrite selection always copies the result to the clipboard first. It then paste
 - No modifier key stays held down (it waits up to one second for you to release the shortcut).
 - The clipboard still holds the result.
 
-Otherwise the notification says why, and the result stays on the clipboard for you to paste. If the clipboard changed while the provider was working, the result is not copied either; use **Copy last result**.
+Otherwise the yellow notification says **New text on clipboard**, and the result stays on the clipboard for you to paste; the tray icon's tooltip says why. If the clipboard changed while the provider was working, the result is not copied either; use **Copy last result**.
 
 The result is plain text; formatting is not kept. Undo a paste with Ctrl+Z in the app.
 
@@ -154,7 +154,7 @@ API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` an
 | "No model is running" | Start a model on the local server. CopyFixPaste does not load one. |
 | A text is "too long" for an Ollama model that should fit it | CopyFixPaste uses the context Ollama loaded the model with: `context_length` in `/api/ps`, else the model's `num_ctx`, else Ollama's default of 4,096 tokens. An older Ollama started with a larger `OLLAMA_CONTEXT_LENGTH` reports neither, so the check assumes 4,096. Update Ollama, or set `num_ctx` in the model's Modelfile. |
 | "The app copied nothing" | Select text first. If the window runs as administrator or is a terminal, copy the text and use Rewrite clipboard. |
-| The result was not pasted | The notification gives the reason. The result is on the clipboard, or under **Copy last result**. |
+| The result was not pasted, or a red **Error** appeared | Point at the tray icon: its tooltip gives the reason. A result is on the clipboard, or under **Copy last result**. |
 | An update failed | The App page says why. Nothing was changed; download the new version from the release page, quit CopyFixPaste and replace the exe. |
 | CopyFixPaste doesn't start after an update | The update keeps the previous exe as `CopyFixPaste.exe.old` until the new one has started. End any `CopyFixPaste.exe` in Task Manager, rename `CopyFixPaste.exe` to something else and `CopyFixPaste.exe.old` back to `CopyFixPaste.exe`, and start it. |
 | Starting CopyFixPaste does nothing | It is already running: the second start opens its Settings. Version 1.1, if it still runs, holds the same lock; quit it from its tray menu first. |
