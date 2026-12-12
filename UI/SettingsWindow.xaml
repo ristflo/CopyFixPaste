@@ -639,12 +639,39 @@
                                     Click="Reset_Click"/>
                         </WrapPanel>
 
-                        <TextBlock Style="{StaticResource Caption}" Text="About" Margin="0,12,0,6"/>
-                        <TextBlock TextWrapping="Wrap"><Run x:Name="runAbout"/> <Hyperlink x:Name="lnkRepository"
-                            RequestNavigate="Link_RequestNavigate">github.com/ristflo/CopyFixPaste</Hyperlink></TextBlock>
                         <TextBlock x:Name="txtConfigInfo" Style="{StaticResource Hint}" Margin="0,4,0,0" local:Help.Key="Settings.Version"/>
                     </StackPanel>
                 </Grid>
+            </TabItem>
+
+            <!-- ================= About ================= -->
+            <TabItem x:Name="tabAbout" Header="About" Tag="&#xE946;" local:Help.Key="Tabs.About">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <!-- The shapes of Assets\copy-check.svg, as vectors so that they stay sharp at any scaling. -->
+                        <Viewbox DockPanel.Dock="Left" Width="48" Height="48" Margin="0,0,14,0">
+                            <Canvas Width="176" Height="176">
+                                <Path Fill="Black" Data="M32 29.75A17 17 0 0 0 20 46V129A40 40 0 0 0 60 169H118A17 17 0 0 0 134.25 157H60A28 28 0 0 1 32 129Z"/>
+                                <Path Stroke="Black" StrokeThickness="12">
+                                    <Path.Data>
+                                        <RectangleGeometry Rect="47,14,103,128" RadiusX="18" RadiusY="18"/>
+                                    </Path.Data>
+                                </Path>
+                                <Path Stroke="#16A34A" StrokeThickness="14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round" Data="M70 80L90 100L127 56"/>
+                            </Canvas>
+                        </Viewbox>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="CopyFixPaste" FontSize="20" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="txtAboutVersion" Foreground="{StaticResource SubtleText}"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="txtAboutDescription" TextWrapping="Wrap" Margin="0,0,0,12"/>
+                    <TextBlock x:Name="txtAboutCopyright" TextWrapping="Wrap"/>
+                    <TextBlock TextWrapping="Wrap" Text="Free software under the MIT License." Margin="0,2,0,12"/>
+                    <TextBlock><Hyperlink x:Name="lnkRepository"
+                        RequestNavigate="Link_RequestNavigate">github.com/ristflo/CopyFixPaste</Hyperlink></TextBlock>
+                </StackPanel>
             </TabItem>
         </TabControl>
     </DockPanel>

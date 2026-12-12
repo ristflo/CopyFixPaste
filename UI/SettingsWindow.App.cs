@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 namespace CopyFixPaste;
 
-// The App tab (start-up, hover help, indicator, updates, installation, the settings file and About) and the Windows
+// The App tab (start-up, hover help, indicator, updates, installation and the settings file) and the Windows
 // settings the window shows: Start with Windows and the Windows clipboard features.
 internal partial class SettingsWindow
 {

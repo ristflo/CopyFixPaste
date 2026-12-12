@@ -20,4 +20,7 @@ internal static class AppInfo
     public static string FullVersion { get; } = Self.GetName().Version is { } version ? AppVersions.Display(version) : "";
 
     public static string Copyright { get; } = Self.GetCustomAttribute<AssemblyCopyrightAttribute>()?.Copyright ?? "";
+
+    /// <summary>What the app does, in one sentence.</summary>
+    public static string Description { get; } = Self.GetCustomAttribute<AssemblyDescriptionAttribute>()?.Description ?? "";
 }

@@ -133,7 +133,7 @@ public sealed class ConfigStoreTests : IDisposable
         File.WriteAllText(FilePath, """
         {
           "ConfigVersion": 4,
-          "ModifiedWithApp": "2.3.0",
+          "ModifiedWithApp": "99.0.1",
           "FutureSection": { "Answer": 42 },
           "Shortcuts": { "MainShortcutBehavior": "SomethingNew", "FutureShortcut": "Ctrl+Q" },
           "Modes": [ { "Id": "grammar", "Name": "Grammar only", "Prompt": "Fix.", "Thinking": "Extreme", "FutureField": true } ]
@@ -144,7 +144,7 @@ public sealed class ConfigStoreTests : IDisposable
         var store = Store();
         var report = store.Load();
 
-        Assert.Contains("2.3.0", report.NewerVersionWarning);
+        Assert.Contains("99.0.1", report.NewerVersionWarning);
         Assert.Equal(MainShortcutBehavior.DefaultMode, store.Current.Shortcuts.MainShortcutBehavior); // unknown name: the default
         Assert.Equal(ThinkingLevel.Default, store.Current.Modes[0].Thinking);
         Assert.Empty(Files("*.v4.bak.jsonc")); // nothing is written until the user saves
@@ -177,18 +177,18 @@ public sealed class ConfigStoreTests : IDisposable
           "ModifiedWithApp": "{{AppInfo.Version}}",
           "UpgradeHistory": [
             { "From": 2, "To": 3, "At": "2026-11-01T10:00:00+00:00", "App": "2.0" },
-            { "From": 3, "To": 4, "At": "2026-12-01T10:00:00+00:00", "App": "2.4" }
+            { "From": 3, "To": 4, "At": "2026-12-01T10:00:00+00:00", "App": "99.0" }
           ]
         }
         """);
-        Assert.Contains("a newer CopyFixPaste 2.4.", Store().Load().NewerVersionWarning, StringComparison.Ordinal);
+        Assert.Contains("a newer CopyFixPaste 99.0.", Store().Load().NewerVersionWarning, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Importing_a_newer_file_says_so()
     {
         var file = Path.Combine(_dir, "newer.jsonc");
-        File.WriteAllText(file, """{ "ConfigVersion": 4, "ModifiedWithApp": "2.4" }""");
+        File.WriteAllText(file, """{ "ConfigVersion": 4, "ModifiedWithApp": "99.0" }""");
         var store = Store();
         store.CreateNew();
 

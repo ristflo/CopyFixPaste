@@ -76,7 +76,8 @@ Click the tray icon to open Settings. The global shortcuts keep working while it
 | Providers | The default provider and each provider's key, URL, path or model. **Check connection** tests the provider selected in the list. |
 | Capture & clipboard | Keystrokes, paste-back, confirmation, the character limit, the apps that get no keystrokes, and the clipboard history settings. |
 | Statistics | Whether rewrites are counted, and the counts: rewrites, words, tokens and the average time, with a chart by day, week, month or year. Point at a column for its details. **Reset statistics…** deletes the counts. |
-| App | Start with Windows, hover help, notifications, the working indicator, updates (daily check, **Check for updates**, install, release notes, skip), installation (install, uninstall, delete), the settings file (open, export, import, reset) and the version. |
+| App | Start with Windows, hover help, notifications, the working indicator, updates (daily check, **Check for updates**, install, release notes, skip), installation (install, uninstall, delete), and the settings file (open, export, import, reset). |
+| About | The version (also in the title bar), the author, the license and a link to the project page. |
 
 Pointing at a setting shows what it does; **Show help when pointing at a setting** turns that off. When the settings format changes (after an update or an import), changed settings are marked **Updated** for three days and their pages carry a dot; the bar at the top lists them.
 

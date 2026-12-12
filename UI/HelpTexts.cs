@@ -17,7 +17,8 @@ internal static class HelpTexts
         ["Tabs.Providers"] = "The AI providers, their models and API keys.",
         ["Tabs.Capture"] = "How Rewrite selection copies and pastes, and the clipboard history.",
         ["Tabs.Statistics"] = "Statistics about your rewrites, kept only on this computer.",
-        ["Tabs.App"] = "Start-up, help, updates, the settings file, and the version.",
+        ["Tabs.App"] = "Start-up, help, notifications, updates, installation and the settings file.",
+        ["Tabs.About"] = "The version, the author, the license and the project page.",
 
         // Window
         ["Window.Save"] = "Saves the settings and registers the shortcuts (Ctrl+S). Shown when you have changed something that can be saved. If a shortcut can't be registered, nothing is saved.",

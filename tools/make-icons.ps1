@@ -17,8 +17,17 @@
 
 .PARAMETER PreviewFolder
     Also writes each rendered size as a PNG into this folder.
+
+.PARAMETER DocsFolder
+    Instead of the tray icons, writes the icon for documentation into this folder: icon.svg and
+    icon-<size>.png with black lines for light backgrounds, icon-dark.svg and icon-dark-<size>.png with
+    white lines for dark ones, at 256, 512 and 1024 px. Also app-icon-256.png: app.ico, the icon of the
+    exe and the windows, at the one size it has. Nothing else is changed.
+
+.EXAMPLE
+    tools\make-icons.ps1 -DocsFolder docs\icons
 #>
-param([string]$PreviewFolder)
+param([string]$PreviewFolder, [string]$DocsFolder)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore, WindowsBase
@@ -28,8 +37,8 @@ $sizes = 16, 20, 24, 32, 40, 48, 64
 
 # Line and check-mark colours per taskbar. The green is lighter on the dark taskbar to keep its contrast.
 $variants = @(
-    @{ File = 'tray.ico';      Colors = @{} }
-    @{ File = 'tray-dark.ico'; Colors = @{ '#000000' = '#FFFFFF'; '#16A34A' = '#3CCB6C' } }
+    @{ File = 'tray.ico';      Docs = 'icon';      Colors = @{} }
+    @{ File = 'tray-dark.ico'; Docs = 'icon-dark'; Colors = @{ '#000000' = '#FFFFFF'; '#16A34A' = '#3CCB6C' } }
 )
 
 # In SVG units. A straight edge shorter than this is part of a curve and is not fitted.
@@ -212,6 +221,28 @@ function Get-IconImage([byte[]]$pixels, [int]$size) {
 $viewBox = $svg.DocumentElement.GetAttribute('viewBox') -split '\s+' | ForEach-Object { [double]$_ }
 if ($viewBox[0] -ne 0 -or $viewBox[1] -ne 0 -or $viewBox[2] -ne $viewBox[3]) { throw 'The viewBox must be square and start at 0 0.' }
 if ($PreviewFolder) { New-Item -ItemType Directory -Force $PreviewFolder | Out-Null }
+
+if ($DocsFolder) {
+    New-Item -ItemType Directory -Force $DocsFolder | Out-Null
+    $PreviewFolder = $DocsFolder # Get-Pixels writes each size there as <name>-<size>.png
+    $svgText = Get-Content (Join-Path $assets 'copy-check.svg') -Raw
+    foreach ($variant in $variants) {
+        foreach ($size in 256, 512, 1024) { [void](Get-Pixels $svg $viewBox[2] $size $variant.Colors $variant.Docs) }
+        $text = $svgText
+        foreach ($entry in $variant.Colors.GetEnumerator()) { $text = $text.Replace("`"$($entry.Key)`"", "`"$($entry.Value)`"") }
+        [IO.File]::WriteAllText((Join-Path $DocsFolder "$($variant.Docs).svg"), $text, [Text.UTF8Encoding]::new($false))
+    }
+
+    # app.ico holds one 256 px image. Its transparency is in the icon's mask, which System.Drawing applies.
+    Add-Type -AssemblyName System.Drawing
+    $icon = [Drawing.Icon]::new((Join-Path (Split-Path $assets -Parent) 'app.ico'), 256, 256)
+    $bitmap = $icon.ToBitmap()
+    try { $bitmap.Save((Join-Path $DocsFolder 'app-icon-256.png'), [Drawing.Imaging.ImageFormat]::Png) }
+    finally { $bitmap.Dispose(); $icon.Dispose() }
+
+    Get-ChildItem $DocsFolder | ForEach-Object { "$($_.Name): $($_.Length) bytes" }
+    return
+}
 
 foreach ($variant in $variants) {
     $name = [IO.Path]::GetFileNameWithoutExtension($variant.File)

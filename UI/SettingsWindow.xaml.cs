@@ -71,7 +71,10 @@ internal partial class SettingsWindow : Window
 
         FillChoices();
         LoadDraft();
-        runAbout.Text = $"CopyFixPaste {AppInfo.Version}. {AppInfo.Copyright}. Free software under the MIT License.";
+        Title = $"CopyFixPaste {AppInfo.FullVersion} settings";
+        txtAboutVersion.Text = $"Version {AppInfo.FullVersion}";
+        txtAboutDescription.Text = AppInfo.Description;
+        txtAboutCopyright.Text = AppInfo.Copyright;
         lnkRepository.NavigateUri = new Uri(AppInfo.RepositoryUrl);
         txtConfigPath.Text = context.Store.FilePath;
         WatchUpdates();
