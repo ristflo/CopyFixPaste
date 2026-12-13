@@ -110,6 +110,32 @@ public class ProgressIndicatorTests
     });
 
     [Fact]
+    public void During_the_wait_for_a_second_key_the_indicators_are_shown_but_stand_still() => UiThread.Run(() =>
+    {
+        using var bar = new ProgressBarIndicator { FailBitmapsForTest = true, PointerBaseSize = () => 32 };
+        bar.Hold();
+        Assert.True(bar.IsShown);
+        Thread.Sleep(60);
+        Assert.Equal(0, bar.Progress);
+
+        bar.Start(TimeSpan.FromMilliseconds(50)); // the rewrite starts
+        Thread.Sleep(60);
+        Assert.True(bar.Progress > 0);
+
+        bar.Hold(); // another rewrite waits for its key
+        Assert.Equal(0, bar.Progress);
+
+        using var spinner = new BusyCursorIndicator { FailBitmapsForTest = true };
+        spinner.Hold();
+        Assert.True(spinner.IsShown);
+        Assert.False(spinner.IsTurning);
+        spinner.Start(TimeSpan.Zero);
+        Assert.True(spinner.IsTurning);
+        spinner.Hold();
+        Assert.False(spinner.IsTurning);
+    });
+
+    [Fact]
     public void An_enlarged_pointer_sets_the_bar_size()
     {
         using var registry = new TestRegistry();

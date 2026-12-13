@@ -24,6 +24,9 @@ internal partial class SettingsWindow
 
     private bool _recording;
 
+    /// <summary>The modifiers the user holds; a test gives its own, so that the real keyboard doesn't matter.</summary>
+    internal Func<ModifierKeys> HeldModifiers { get; set; } = () => Keyboard.Modifiers;
+
     /// <summary>What a recorder edits: the registration name, the value in the draft, and its warning line.</summary>
     private (string Name, Func<string> Get, Action<string> Set, TextBlock Warning)? Target(TextBox box)
     {
@@ -94,7 +97,7 @@ internal partial class SettingsWindow
     private void Recorder_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (sender is not TextBox box) return;
-        var input = RecorderInput.Interpret(e.Key, e.SystemKey, Keyboard.Modifiers, secondKey: box == txtModeSecondKey);
+        var input = RecorderInput.Interpret(e.Key, e.SystemKey, HeldModifiers(), secondKey: box == txtModeSecondKey);
         if (input.Action == RecorderAction.Pass) return;
         e.Handled = true;
 
@@ -115,6 +118,24 @@ internal partial class SettingsWindow
                 MoveOn(box);
                 break;
         }
+    }
+
+    /// <summary>
+    /// A click outside the recorder that has the keyboard focus cancels it like Esc. Most of the window takes no focus,
+    /// so the recorder would otherwise go on waiting for keys. Runs after the clicked control took the focus, if it does.
+    /// </summary>
+    private void LeaveRecorder(object? clicked)
+    {
+        if (Keyboard.FocusedElement is not TextBox box || box == clicked || Target(box) is null) return;
+        pnlWindow.Focus(); // LostFocus shows the old value again; the window itself would give the focus back to the recorder
+    }
+
+    /// <summary>The same for a click on the title bar or the border, which are not part of the window's content.</summary>
+    private IntPtr LeaveRecorderFromFrame(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_NCLBUTTONDOWN = 0x00A1, WM_NCRBUTTONDOWN = 0x00A4;
+        if (message is WM_NCLBUTTONDOWN or WM_NCRBUTTONDOWN) LeaveRecorder(clicked: null);
+        return IntPtr.Zero;
     }
 
     private static void MoveOn(TextBox box) => box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));

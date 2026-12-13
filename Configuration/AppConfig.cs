@@ -15,7 +15,7 @@ internal sealed record ShortcutEntry(string Name, string Value, CaptureSource So
 internal sealed class AppConfig
 {
     /// <summary>The format version this app writes. It continues the 1.1 "SettingsVersion" 2.</summary>
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     public int ConfigVersion { get; set; } = CurrentVersion;
     /// <summary>Set once, when the file is first written.</summary>

@@ -55,6 +55,9 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
     /// <summary>Whether the bar's window exists.</summary>
     internal bool IsShown => _hwnd != IntPtr.Zero;
 
+    /// <summary>How full the bar is now, 0 to 1.</summary>
+    internal double Progress => _completed is not null ? 1 : CompletionEstimator.Progress(_wait.Working, _estimate);
+
     /// <summary>Whether the frame timer runs.</summary>
     internal bool IsTicking => _tick.IsEnabled;
 
@@ -65,9 +68,22 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
     {
         if (_disposed) return;
         _estimate = estimate;
+        _clock.Restart();
+        Show();
+    }
+
+    public void Hold()
+    {
+        if (_disposed) return;
+        _clock.Reset(); // without time passing the bar stays empty
+        Show();
+    }
+
+    /// <summary>Shows the bar, or draws it again, for what <see cref="_clock"/> now says.</summary>
+    private void Show()
+    {
         _pointerBaseSize = PointerBaseSize(); // once per rewrite, not per frame
         _completed = null;
-        _clock.Restart();
         _wait.Restart();
 
         if (_hwnd == IntPtr.Zero)
@@ -139,8 +155,7 @@ internal sealed class ProgressBarIndicator : IBusyIndicator
         }
         if (_bitmap == IntPtr.Zero) return; // nothing to draw into
 
-        double progress = _completed is not null ? 1 : CompletionEstimator.Progress(_wait.Working, _estimate);
-        int fill = ProgressBarPixels.FillWidth(progress, _geometry.Width);
+        int fill = ProgressBarPixels.FillWidth(Progress, _geometry.Width);
         bool waitShown = _completed is null && _wait.ShowsWait;
         bool moved = cursor.X != _last.X || cursor.Y != _last.Y;
         if (!force && !moved && fill == _fill && waitShown == _waitShown) return;

@@ -58,8 +58,31 @@ internal sealed class BusyCursorIndicator : IBusyIndicator
         _wait = new WaitClock(() => _spin.Elapsed);
     }
 
-    /// <summary>Shows the spinner. It doesn't use the estimate, and a running spinner keeps turning.</summary>
-    public void Start(TimeSpan estimate) => Start();
+    /// <summary>Shows the spinner turning. It doesn't use the estimate, and a running spinner keeps turning.</summary>
+    public void Start(TimeSpan estimate)
+    {
+        if (_disposed) return;
+        _wait.Restart(); // a new rewrite has not waited yet
+        _spin.Start();
+        Show();
+    }
+
+    public void Hold()
+    {
+        if (_disposed) return;
+        _wait.Restart();
+        _spin.Stop(); // the frame follows from this clock, so the spinner stays as it is
+        Show();
+    }
+
+    /// <summary>For tests: every bitmap fails, as when GDI handles run out. Nothing is drawn then.</summary>
+    internal bool FailBitmapsForTest { get; init; }
+
+    /// <summary>Whether the spinner's window exists.</summary>
+    internal bool IsShown => _hwnd != IntPtr.Zero;
+
+    /// <summary>Whether the spinner turns.</summary>
+    internal bool IsTurning => _spin.IsRunning;
 
     /// <summary>The spinner just disappears.</summary>
     public void Complete() => Dispose();
@@ -71,10 +94,8 @@ internal sealed class BusyCursorIndicator : IBusyIndicator
         Update(force: false);
     }
 
-    public void Start()
+    private void Show()
     {
-        if (_disposed) return;
-        _wait.Restart(); // a new rewrite has not waited yet
         if (_hwnd != IntPtr.Zero) return;
 
         _hwnd = CreateWindowEx(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -87,8 +108,6 @@ internal sealed class BusyCursorIndicator : IBusyIndicator
         _screenDc = GetDC(IntPtr.Zero);
         _memDc = CreateCompatibleDC(_screenDc);
 
-        _spin.Restart();
-        _wait.Restart();
         Update(force: true); // first frame and position before showing, so it never flashes at 0,0
         ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
         _tick.Start();
@@ -109,6 +128,7 @@ internal sealed class BusyCursorIndicator : IBusyIndicator
             if (size != _size && !UseSize(size, scale)) return;
             force = true;
         }
+        if (_bitmap == IntPtr.Zero) return; // nothing to draw into
 
         int frame = (int)(_spin.Elapsed.TotalSeconds / TurnSeconds * FrameCount) % FrameCount;
         bool waitShown = _wait.ShowsWait;
@@ -145,7 +165,7 @@ internal sealed class BusyCursorIndicator : IBusyIndicator
             biPlanes = 1,
             biBitCount = 32,
         };
-        _bitmap = CreateDIBSection(_screenDc, ref header, DIB_RGB_COLORS, out _bits, IntPtr.Zero, 0);
+        _bitmap = FailBitmapsForTest ? IntPtr.Zero : CreateDIBSection(_screenDc, ref header, DIB_RGB_COLORS, out _bits, IntPtr.Zero, 0);
         if (_bitmap == IntPtr.Zero)
         {
             Diagnostics.Log("busy", $"Indicator bitmap failed ({Marshal.GetLastWin32Error()})");

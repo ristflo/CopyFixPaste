@@ -41,7 +41,7 @@ internal sealed class ShortcutSettings
     public const string DefaultRewriteSelection = "Ctrl+Shift+Alt+F";
     public const string DefaultRewriteClipboard = "Ctrl+Shift+Alt+V";
 
-    public const int DefaultSecondKeyWaitMs = 1000;
+    public const int DefaultSecondKeyWaitMs = 500;
     public const int MinSecondKeyWaitMs = 100;
     public const int MaxSecondKeyWaitMs = 10_000;
     public static readonly string SecondKeyWaitError =

@@ -136,7 +136,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         StartupSteps.Run("legacy-key", MigrateLegacyApiKey);
         if (StartupSteps.Run("install-offer", () => OfferInstall(firstStart), () => false)) return; // Quit() was called
         if (args.AfterUpdate is not null) StartupSteps.Run("finish-update", FinishUpdate);
-        StartupSteps.Run("balloon", () => ShowStartupBalloon(report.Migrated, failures, ProbableConflicts(_store.Current), args.AfterUpdate));
+        StartupSteps.Run("balloon", () => ShowStartupBalloon(report.Notices is { Count: > 0 }, failures, ProbableConflicts(_store.Current), args.AfterUpdate));
         StartupSteps.Run("updates", StartUpdates);
         // One background read, so the first rewrite already has its timing samples for the estimate. After the install
         // question: an install copies the statistics file.
@@ -202,14 +202,14 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     /// One balloon for everything start-up has to say, since a second balloon would replace the first: the migration,
     /// the shortcuts that could not be registered (always), and the probable conflicts (when the warnings are on).
     /// </summary>
-    private void ShowStartupBalloon(bool migrated, IReadOnlyList<HotkeyRegistrationFailure> failures, List<string> conflicts,
+    private void ShowStartupBalloon(bool changedSettings, IReadOnlyList<HotkeyRegistrationFailure> failures, List<string> conflicts,
         string? updatedFrom)
     {
-        if (_notifyIcon is null || (!migrated && failures.Count == 0 && conflicts.Count == 0 && updatedFrom is null)) return;
+        if (_notifyIcon is null || (!changedSettings && failures.Count == 0 && conflicts.Count == 0 && updatedFrom is null)) return;
 
         var lines = new List<string>();
         if (updatedFrom is not null) lines.Add($"Updated from {updatedFrom} to {AppInfo.FullVersion}.");
-        if (migrated) lines.Add("Settings were updated to the new format; changed fields are highlighted in Settings for 3 days.");
+        if (changedSettings) lines.Add("Settings were updated to the new format; changed fields are highlighted in Settings for 3 days.");
         lines.AddRange(failures.Select(f => f.Message));
         lines.AddRange(conflicts);
         if (failures.Count > 0 || conflicts.Count > 0) lines.Add("Change it in Settings.");
@@ -897,10 +897,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
             if (busy)
             {
                 // A rewrite that starts while another is still shown restarts the indicator with its own estimate.
-                _busyIndicator ??= _store?.Current.Interface.WorkingIndicator == WorkingIndicator.ProgressBar
-                    ? new ProgressBarIndicator()
-                    : new BusyCursorIndicator();
-                _busyIndicator.Start(estimate ?? FallbackEstimate);
+                UseBusyIndicator().Start(estimate ?? FallbackEstimate);
             }
             else if (_busyCount == 0)
             {
@@ -915,6 +912,37 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
             Diagnostics.Error("busy", ex);
         }
     }
+
+    /// <summary>
+    /// Counted with the rewrites. Nothing was done when the wait ends without a rewrite, so the indicator then goes at
+    /// once, without the progress bar filling up.
+    /// </summary>
+    public void SetSecondKeyWait(bool waiting)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => SetSecondKeyWait(waiting));
+            return;
+        }
+
+        _busyCount = Math.Max(0, _busyCount + (waiting ? 1 : -1));
+        if (_cancelItem is not null) _cancelItem.Enabled = _busyCount > 0;
+        try
+        {
+            if (waiting) UseBusyIndicator().Hold();
+            else if (_busyCount == 0) CloseBusyIndicator();
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Error("busy", ex);
+        }
+    }
+
+    /// <summary>The indicator on the screen, or a new one of the kind chosen in Settings.</summary>
+    private IBusyIndicator UseBusyIndicator() =>
+        _busyIndicator ??= _store?.Current.Interface.WorkingIndicator == WorkingIndicator.ProgressBar
+            ? new ProgressBarIndicator()
+            : new BusyCursorIndicator();
 
     public void SetNetworkWait(bool waiting)
     {
@@ -933,7 +961,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         }
     }
 
-    /// <summary>On exit: gone at once. Between rewrites nothing exists either: an indicator disposes itself when complete.</summary>
+    /// <summary>Gone at once. Between rewrites nothing exists either: an indicator disposes itself when complete.</summary>
     private void CloseBusyIndicator()
     {
         var indicator = _busyIndicator;

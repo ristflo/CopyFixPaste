@@ -42,7 +42,9 @@
     </Window.InputBindings>
 
     <!-- Tab order: the info bar, the page, then Save and Cancel (the bottom bar is declared first for the docking). -->
-    <DockPanel Background="{StaticResource WindowBackground}" KeyboardNavigation.TabNavigation="Local">
+    <!-- Focusable, but no Tab stop: takes the focus off a shortcut recorder after a click outside it (LeaveRecorder). -->
+    <DockPanel x:Name="pnlWindow" Background="{StaticResource WindowBackground}" KeyboardNavigation.TabNavigation="Local"
+               Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
         <!-- Bottom bar: status, Save, Cancel. Save is shown only while there is something it can save; Cancel reads
              Close while there is nothing to lose (RefreshSaveButton). -->
         <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Separator}"

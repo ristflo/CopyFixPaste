@@ -228,9 +228,10 @@ public class OperationCoordinatorTests
     private static readonly HotkeyChord Trigger = TestChords.Parse(ShortcutSettings.DefaultRewriteSelection);
 
     private static (OperationCoordinator, FakeSecondKeys, FakeProvider, FakeUi, FakeEnvironment, FakeCapture) CreateWithSecondKey(
-        Func<int, CaptureFailure>? failure = null)
+        Func<int, CaptureFailure>? failure = null, bool confirm = false)
     {
         var config = DefaultMode();
+        config.Capture.ConfirmBeforeSending = confirm;
         config.Shortcuts.MainShortcutBehavior = MainShortcutBehavior.SecondKey;
         config.Shortcuts.SecondKeyWaitMs = 700;
         var clipboard = new FakeClipboard("OLD");
@@ -312,6 +313,60 @@ public class OperationCoordinatorTests
 
         Assert.Equal(2, capture.Calls);
         Assert.Equal([DefaultModes.GrammarPrompt], provider.Prompts);
+    }
+
+    [Fact]
+    public async Task The_indicator_stands_still_during_the_wait_and_moves_with_the_rewrite()
+    {
+        var (coordinator, keys, _, ui, _, _) = CreateWithSecondKey();
+
+        var run = coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+        Assert.Equal(["still"], ui.IndicatorLog);
+
+        keys.Answer.SetResult(new(SecondKeyOutcome.Mode, DefaultModes.PromptId));
+        await run;
+
+        Assert.Equal(["still", "move", "released", "done"], ui.IndicatorLog); // shown without a gap
+        Assert.Equal(0, ui.Busy);
+    }
+
+    [Theory]
+    [InlineData(SecondKeyOutcome.Cancelled, CaptureFailure.None)]
+    [InlineData(SecondKeyOutcome.DefaultMode, CaptureFailure.NoText)]
+    public async Task The_still_indicator_goes_before_a_message_when_nothing_is_sent(object outcome, object failure)
+    {
+        var (coordinator, keys, _, ui, _, _) = CreateWithSecondKey(_ => (CaptureFailure)failure);
+        keys.Answer.SetResult(new((SecondKeyOutcome)outcome));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+
+        Assert.Equal(["still", "released"], ui.IndicatorLog);
+        Assert.Equal([0], ui.BusyAtNotify);
+    }
+
+    [Fact]
+    public async Task The_still_indicator_goes_before_a_question()
+    {
+        var (coordinator, keys, _, ui, _, _) = CreateWithSecondKey(confirm: true);
+        ui.ConfirmSend = false;
+        keys.Answer.SetResult(new(SecondKeyOutcome.DefaultMode));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+
+        Assert.Equal(["still", "released", "question"], ui.IndicatorLog);
+    }
+
+    [Fact]
+    public async Task A_superseded_wait_releases_the_indicator()
+    {
+        var (coordinator, _, _, ui, _, _) = CreateWithSecondKey();
+
+        var first = coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, DefaultModes.GrammarId, Trigger));
+        await first;
+
+        Assert.Equal(0, ui.Busy);
+        Assert.Single(ui.IndicatorLog, "released");
     }
 
     [Fact]

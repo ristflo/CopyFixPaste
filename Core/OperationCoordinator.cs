@@ -19,7 +19,7 @@ internal sealed record OperationRequest(CaptureSource Source, string? ModeId = n
 /// <summary>
 /// Runs one rewrite: capture (while waiting for a second key, if set), confirmation and mode choice, the check that the text fits the model, the provider
 /// call, the check of the result's length, clipboard commit and paste-back. The working indicator is shown from
-/// the provider call until the result is delivered. Only one operation is current: starting a new one cancels and
+/// the provider call until the result is delivered, and stands still during the wait for a second key. Only one operation is current: starting a new one cancels and
 /// invalidates the previous one. A result reaches the clipboard only if the operation is still current and the
 /// clipboard still holds the captured item; otherwise it is kept in <see cref="LastResult"/> for an explicit
 /// "Copy last result". A result never replaces the text in part: the whole text is sent, and a result that is
@@ -93,21 +93,35 @@ internal sealed class OperationCoordinator
         IntPtr notifyWindow = IntPtr.Zero;
         var stage = "capture";
 
+        // From the wait for a second key the indicator stays until the rewrite sets it in motion, unless the user is
+        // asked or told something before that.
+        bool indicatorWaits = false;
+        void ReleaseWaitingIndicator()
+        {
+            if (!indicatorWaits) return;
+            indicatorWaits = false;
+            _ui.SetSecondKeyWait(false);
+        }
+
         try
         {
             // The wait for a second key and the capture run at the same time, so the wait costs as little as possible.
+            // The wait comes first: its time must not depend on how long the capture or the indicator take to start.
             var choosing = WaitForSecondKey(request, config, ct);
             var capturing = CaptureAsync(request, config, ct);
             SecondKeyChoice? choice = null;
             if (choosing is not null)
             {
                 stage = "second-key";
+                indicatorWaits = true;
+                _ui.SetSecondKeyWait(true);
                 choice = await choosing;
                 Diagnostics.Log(stage, choice.Outcome.ToString());
                 if (!IsCurrent()) return;
                 if (choice.Outcome == SecondKeyOutcome.Cancelled)
                 {
                     TryCancel(cts); // also ends a capture that still runs
+                    ReleaseWaitingIndicator();
                     Show(new("Cancelled", NotificationKind.Info), notifyWindow);
                     return;
                 }
@@ -126,13 +140,14 @@ internal sealed class OperationCoordinator
             if (!capture.Success)
             {
                 Diagnostics.Log("capture", $"{request.Source} failed: {capture.Failure}");
+                ReleaseWaitingIndicator();
                 Show(Notification.Problem(capture.FailureMessage), notifyWindow);
                 return;
             }
             Diagnostics.Log("capture", $"{request.Source} ok: {capture.Text!.Length} chars, uncertain source: {capture.SourceUncertain}");
 
             stage = "confirm";
-            var mode = await ConfirmAndChooseModeAsync(request, capture, config, IsCurrent, ct);
+            var mode = await ConfirmAndChooseModeAsync(request, capture, config, ReleaseWaitingIndicator, IsCurrent, ct);
             if (mode is null || !IsCurrent()) return;
             var rewrite = new RewriteRequest(capture.Text!, mode.Prompt, config.Resolve(mode));
 
@@ -146,6 +161,7 @@ internal sealed class OperationCoordinator
             LengthCheck? suspicious = null;
             Notification? outcome = null;
             _ui.SetBusy(true, EstimateDuration(rewrite));
+            ReleaseWaitingIndicator(); // after SetBusy, so that it never disappears in between
             try
             {
                 rewritten = await RewriteAsync(rewrite, config, IsCurrent, ct);
@@ -182,6 +198,7 @@ internal sealed class OperationCoordinator
         catch (Exception ex)
         {
             Diagnostics.Error(stage, ex);
+            ReleaseWaitingIndicator();
             if (IsCurrent())
             {
                 var where = Diagnostics.LogDirectory is { } folder ? $" Details are in {folder}." : "";
@@ -190,6 +207,7 @@ internal sealed class OperationCoordinator
         }
         finally
         {
+            ReleaseWaitingIndicator();
             Interlocked.CompareExchange(ref _active, null, cts);
             cts.Dispose();
         }
@@ -274,12 +292,17 @@ internal sealed class OperationCoordinator
     /// Asks whatever must be asked before the text leaves the machine. Returns the mode to use, or null when the
     /// user declined.
     /// </summary>
+    /// <param name="beforeAsking">Runs before each question.</param>
     private async Task<Mode?> ConfirmAndChooseModeAsync(OperationRequest request, CaptureResult capture, AppConfig config,
-        Func<bool> isCurrent, CancellationToken ct)
+        Action beforeAsking, Func<bool> isCurrent, CancellationToken ct)
     {
         string text = capture.Text!;
         int limit = config.Capture.CharacterLimit;
-        if (text.Length > limit && !await _ui.ConfirmLongTextAsync(text.Length, limit, ct)) return null;
+        if (text.Length > limit)
+        {
+            beforeAsking();
+            if (!await _ui.ConfirmLongTextAsync(text.Length, limit, ct)) return null;
+        }
         if (!isCurrent()) return null;
 
         var mode = config.FindMode(request.ModeId);
@@ -292,6 +315,7 @@ internal sealed class OperationCoordinator
         if (request.ModeId is null && config.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.Popup)
         {
             var choices = config.Modes.Select(m => new ModeChoice(m.Id, m.Name, config.Resolve(m).Label)).ToList();
+            beforeAsking();
             var chosen = await _ui.ChooseModeAsync(Preview(config.DefaultMode), choices, ct);
             if (chosen is null || !isCurrent()) return null;
             mode = config.FindMode(chosen);
@@ -299,7 +323,11 @@ internal sealed class OperationCoordinator
             needsConfirmation = false; // the popup shows the captured text and provider
         }
 
-        if (needsConfirmation && !await _ui.ConfirmSendAsync(Preview(mode), ct)) return null;
+        if (needsConfirmation)
+        {
+            beforeAsking();
+            if (!await _ui.ConfirmSendAsync(Preview(mode), ct)) return null;
+        }
         return mode;
     }
 

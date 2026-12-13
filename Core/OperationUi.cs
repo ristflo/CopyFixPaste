@@ -59,6 +59,13 @@ internal interface IOperationUi
     void SetBusy(bool busy, TimeSpan? estimate = null);
 
     /// <summary>
+    /// A main shortcut waits for its second key: shows (true) the working indicator standing still, or releases (false)
+    /// it; calls are paired per operation. <see cref="SetBusy"/> sets the indicator in motion. Does nothing where no
+    /// second key can arrive.
+    /// </summary>
+    void SetSecondKeyWait(bool waiting) { }
+
+    /// <summary>
     /// The rewrite waits for a network connection (true) or no longer does (false); the working indicator shows a
     /// long wait. Called from any thread, in order.
     /// </summary>

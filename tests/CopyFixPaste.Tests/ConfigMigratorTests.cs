@@ -140,7 +140,7 @@ public class ConfigMigratorTests
         }
         Assert.All(result.Notices, n => Assert.Equal(Now, n.Since));
         Assert.Equal(result.Notices, config.ChangeNotices);
-        Assert.Equal([new UpgradeRecord(2, 3, Now, "2.0.0")], config.UpgradeHistory);
+        Assert.Equal([new UpgradeRecord(2, 3, Now, "2.0.0"), new UpgradeRecord(3, 4, Now, "2.0.0")], config.UpgradeHistory);
     }
 
     [Theory]
@@ -217,6 +217,32 @@ public class ConfigMigratorTests
     public void The_format_version_decides_alone(string json, int version)
     {
         Assert.Equal(version, ConfigMigrator.DetectVersion((JsonObject)JsonNode.Parse(json)!));
+    }
+
+    [Theory]
+    [InlineData("SecondKey", 1000, 500, 1)] // the old default, in use: changed, and the user is told
+    [InlineData("DefaultMode", 1000, 500, 0)] // not in use: nothing to tell
+    [InlineData("SecondKey", 300, 300, 0)] // set by the user
+    public void The_old_default_wait_for_the_second_key_becomes_the_new_one(string behavior, int before, int after, int notices)
+    {
+        var (config, result) = Migrate($$"""
+            { "ConfigVersion": 3, "Shortcuts": { "MainShortcutBehavior": "{{behavior}}", "SecondKeyWaitMs": {{before}} } }
+            """);
+
+        Assert.True(result.Migrated);
+        Assert.Equal(4, config.ConfigVersion);
+        Assert.Equal(after, config.Shortcuts.SecondKeyWaitMs);
+        Assert.Equal(notices, result.Notices.Count(n => n.Field == "Shortcuts.SecondKeyWaitMs"));
+        Assert.Equal(notices, config.ChangeNotices.Count);
+    }
+
+    [Fact]
+    public void A_file_from_before_the_second_key_gets_the_new_default_wait()
+    {
+        var (config, result) = Migrate("""{ "ConfigVersion": 3, "Shortcuts": { "MainShortcutBehavior": "Popup" } }""");
+
+        Assert.Equal(500, config.Shortcuts.SecondKeyWaitMs);
+        Assert.Empty(result.Notices);
     }
 
     [Fact]

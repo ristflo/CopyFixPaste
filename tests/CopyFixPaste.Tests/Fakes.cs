@@ -276,6 +276,7 @@ internal sealed class FakeUi : IOperationUi
     public Task<bool> ConfirmSendAsync(SendPreview preview, CancellationToken cancellationToken)
     {
         ConfirmSendCalls++;
+        IndicatorLog.Add("question");
         return Task.FromResult(ConfirmSend);
     }
 
@@ -314,6 +315,16 @@ internal sealed class FakeUi : IOperationUi
             Estimates.Add(estimate);
         }
         Busy += busy ? 1 : -1;
+        IndicatorLog.Add(busy ? "move" : "done");
+    }
+
+    /// <summary>What the working indicator was told, in order: "still" and "released" for the wait for a second key, "move" and "done" for the rewrite.</summary>
+    public List<string> IndicatorLog { get; } = [];
+
+    public void SetSecondKeyWait(bool waiting)
+    {
+        Busy += waiting ? 1 : -1;
+        IndicatorLog.Add(waiting ? "still" : "released");
     }
 }
 

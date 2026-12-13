@@ -40,11 +40,12 @@ internal sealed class SecondKeyListener(IInputEnvironment env, TimeProvider? tim
     public async Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout,
         CancellationToken ct)
     {
+        var timeUp = Task.Delay(timeout, _time, ct); // the time counts from the shortcut on
         var wait = new Wait(env, trigger, keys);
         using var interception = env.InterceptKeys(wait.OnKey, wait.OnClick);
         if (interception is null) return new(SecondKeyOutcome.DefaultMode); // no second key can arrive
 
-        await Task.WhenAny(wait.Decided, Task.Delay(timeout, _time, ct));
+        await Task.WhenAny(wait.Decided, timeUp);
         ct.ThrowIfCancellationRequested();
         // A key that is already down when the time runs out still counts: Ctrl of Ctrl+P, say.
         await Task.WhenAny(wait.ReleasedAsync(), Task.Delay(ReleaseTimeout, _time, ct));

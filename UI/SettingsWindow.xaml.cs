@@ -84,6 +84,8 @@ internal partial class SettingsWindow : Window
         WatchModelText(true);
         WatchEdits();
         RefreshSaveButton();
+        AddHandler(MouseDownEvent, new MouseButtonEventHandler((_, e) => LeaveRecorder(clicked: e.Source)), handledEventsToo: true);
+        SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(LeaveRecorderFromFrame);
         Deactivated += (_, _) => EndRecording();
         Closed += (_, _) =>
         {

@@ -35,16 +35,18 @@ internal static class ConfigMigrator
     private static readonly (int From, Func<JsonObject, Context, JsonObject> Step)[] Steps =
     [
         (2, From2To3),
+        (3, From3To4),
     ];
 
     /// <summary>
     /// The format version of a document. A 1.x file has "SettingsVersion" (1.0 may have none); every version
-    /// before 3 is read by the step 2 → 3, which fills what is missing with the 1.1 defaults.
+    /// before 3 is read by the step 2 → 3, which fills what is missing with the 1.1 defaults. 3 is the first with
+    /// sections, so a sectioned file without a version counts as 3.
     /// </summary>
     public static int DetectVersion(JsonObject document)
     {
         if (document["ConfigVersion"] is JsonValue v && v.TryGetValue<int>(out var version)) return version;
-        if (document["Modes"] is JsonArray || document["Shortcuts"] is JsonObject) return AppConfig.CurrentVersion;
+        if (document["Modes"] is JsonArray || document["Shortcuts"] is JsonObject) return 3;
         return 2;
     }
 
@@ -201,5 +203,29 @@ internal static class ConfigMigrator
         context.Notice("Statistics.Enabled", "New: statistics about your rewrites, kept only on this computer. On by default.");
         context.Notice("Updates.CheckAutomatically", "New: CopyFixPaste checks GitHub for a new version once a day. On by default.");
         context.Notice("Updates.InstallAutomatically", "New: updates can be installed automatically. Off by default.");
+    }
+
+    // ---------------- 3 → 4: a shorter default wait for the second key ----------------
+
+    /// <summary>
+    /// The default wait for the second key went from 1,000 to 500 ms. Version 2.4 wrote the old default into every file,
+    /// so 1,000 becomes 500 and any other value was set by the user and stays. Only who uses the wait is told.
+    /// </summary>
+    private static JsonObject From3To4(JsonObject document, Context context)
+    {
+        const int OldDefault = 1000, NewDefault = 500;
+        if (document["Shortcuts"] is not JsonObject shortcuts ||
+            shortcuts["SecondKeyWaitMs"] is not JsonValue value || !value.TryGetValue<int>(out var wait) || wait != OldDefault)
+        {
+            return document;
+        }
+
+        shortcuts["SecondKeyWaitMs"] = NewDefault;
+        if (shortcuts["MainShortcutBehavior"] is JsonValue behavior && behavior.TryGetValue<string>(out var name) &&
+            name == nameof(MainShortcutBehavior.SecondKey))
+        {
+            context.Notice("Shortcuts.SecondKeyWaitMs", "The default wait for the second key is now 500 ms instead of 1,000 ms.");
+        }
+        return document;
     }
 }

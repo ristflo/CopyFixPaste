@@ -220,7 +220,7 @@ public class AppConfigTests
     [Fact]
     public void Second_keys_are_off_by_default_and_filled_in_for_older_files()
     {
-        Assert.Equal(1000, AppConfig.CreateDefault().Shortcuts.SecondKeyWaitMs);
+        Assert.Equal(500, AppConfig.CreateDefault().Shortcuts.SecondKeyWaitMs);
 
         // A file from 2.3 has no second keys. One set by hand keeps its key; the built-in mode then goes without.
         var config = ConfigFormat.ToConfig(ConfigFormat.ParseObject("""

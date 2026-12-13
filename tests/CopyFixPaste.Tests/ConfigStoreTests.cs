@@ -37,7 +37,7 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.StartsWith("// CopyFixPaste settings", text);
         Assert.Contains(@"// Program:  C:\Apps\CopyFixPaste\CopyFixPaste.exe", text);
         Assert.Contains("API keys are not stored here", text);
-        Assert.Contains("\"ConfigVersion\": 3", text);
+        Assert.Contains("\"ConfigVersion\": 4", text);
         Assert.Equal(Start, store.Current.CreatedAt);
         Assert.Equal(AppInfo.Version, store.Current.CreatedWithApp);
         Assert.Empty(store.Current.Validate());
@@ -132,7 +132,7 @@ public sealed class ConfigStoreTests : IDisposable
     {
         File.WriteAllText(FilePath, """
         {
-          "ConfigVersion": 4,
+          "ConfigVersion": 5,
           "ModifiedWithApp": "99.0.1",
           "FutureSection": { "Answer": 42 },
           "Shortcuts": { "MainShortcutBehavior": "SomethingNew", "FutureShortcut": "Ctrl+Q" },
@@ -147,16 +147,16 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Contains("99.0.1", report.NewerVersionWarning);
         Assert.Equal(MainShortcutBehavior.DefaultMode, store.Current.Shortcuts.MainShortcutBehavior); // unknown name: the default
         Assert.Equal(ThinkingLevel.Default, store.Current.Modes[0].Thinking);
-        Assert.Empty(Files("*.v4.bak.jsonc")); // nothing is written until the user saves
+        Assert.Empty(Files("*.v5.bak.jsonc")); // nothing is written until the user saves
 
         store.Save(store.Current.Clone());
 
         var saved = File.ReadAllText(FilePath);
-        Assert.Contains("\"ConfigVersion\": 4", saved);
+        Assert.Contains("\"ConfigVersion\": 5", saved);
         Assert.Contains("\"FutureSection\"", saved);
         Assert.Contains("\"FutureShortcut\": \"Ctrl+Q\"", saved);
         Assert.Contains("\"FutureField\": true", saved);
-        Assert.Equal(original, File.ReadAllText(Assert.Single(Files("CopyFixPaste.settings.v4.bak.jsonc"))));
+        Assert.Equal(original, File.ReadAllText(Assert.Single(Files("CopyFixPaste.settings.v5.bak.jsonc"))));
     }
 
     [Fact]
@@ -164,7 +164,7 @@ public sealed class ConfigStoreTests : IDisposable
     {
         // A newer format that this version saved over: the file names this version as the last to save it.
         File.WriteAllText(FilePath, $$"""
-        { "ConfigVersion": 4, "ModifiedWithApp": "{{AppInfo.Version}}" }
+        { "ConfigVersion": 5, "ModifiedWithApp": "{{AppInfo.Version}}" }
         """);
         var report = Store().Load();
         Assert.Equal("These settings were made by a newer CopyFixPaste. Settings this version doesn't know are kept.",
@@ -173,11 +173,11 @@ public sealed class ConfigStoreTests : IDisposable
         // The app that raised the format is named, even when an older one saved last.
         File.WriteAllText(FilePath, $$"""
         {
-          "ConfigVersion": 4,
+          "ConfigVersion": 5,
           "ModifiedWithApp": "{{AppInfo.Version}}",
           "UpgradeHistory": [
             { "From": 2, "To": 3, "At": "2026-11-01T10:00:00+00:00", "App": "2.0" },
-            { "From": 3, "To": 4, "At": "2026-12-01T10:00:00+00:00", "App": "99.0" }
+            { "From": 4, "To": 5, "At": "2026-12-01T10:00:00+00:00", "App": "99.0" }
           ]
         }
         """);
@@ -188,7 +188,7 @@ public sealed class ConfigStoreTests : IDisposable
     public void Importing_a_newer_file_says_so()
     {
         var file = Path.Combine(_dir, "newer.jsonc");
-        File.WriteAllText(file, """{ "ConfigVersion": 4, "ModifiedWithApp": "99.0" }""");
+        File.WriteAllText(file, """{ "ConfigVersion": 5, "ModifiedWithApp": "99.0" }""");
         var store = Store();
         store.CreateNew();
 
@@ -419,7 +419,7 @@ public sealed class ConfigStoreTests : IDisposable
     [Fact]
     public void A_newer_versions_file_is_not_rewritten_by_a_state_save()
     {
-        File.WriteAllText(FilePath, """{ "ConfigVersion": 4, "FutureSection": { "Answer": 42 } }""");
+        File.WriteAllText(FilePath, """{ "ConfigVersion": 5, "FutureSection": { "Answer": 42 } }""");
         var bytes = File.ReadAllBytes(FilePath);
         var store = Store();
         store.Load();
