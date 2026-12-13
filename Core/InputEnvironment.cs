@@ -57,6 +57,13 @@ internal interface IInputEnvironment
     /// not the wheel, not injected input) until the returned object is disposed.
     /// </summary>
     IDisposable WatchUserInput(Action onUserInput);
+    /// <summary>
+    /// Passes each key press (true) and release (false) of the user to <paramref name="onKey"/>, with its virtual-key
+    /// code, before any app sees it; returning true keeps it from them. During a press, <see cref="AnyKeyDown"/> still
+    /// gives the state before it. <paramref name="onClick"/> reports clicks outside CopyFixPaste. Both run on another
+    /// thread, until the returned object is disposed. Null when the keys can't be intercepted.
+    /// </summary>
+    IDisposable? InterceptKeys(Func<int, bool, bool> onKey, Action onClick);
     bool SelfIsElevated { get; }
     int SelfProcessId { get; }
 }

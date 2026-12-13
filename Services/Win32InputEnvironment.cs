@@ -69,6 +69,8 @@ internal sealed class Win32InputEnvironment : IInputEnvironment
 
     public IDisposable WatchUserInput(Action onUserInput) => new InputWatcher(onUserInput);
 
+    public IDisposable? InterceptKeys(Func<int, bool, bool> onKey, Action onClick) => KeyInterceptor.Start(onKey, onClick);
+
     public bool AnyKeyDown(IReadOnlyList<int> virtualKeys)
     {
         foreach (var vk in virtualKeys)

@@ -14,6 +14,8 @@ internal enum MainShortcutBehavior
     DefaultMode,
     /// <summary>Ask for the mode with the popup at the pointer.</summary>
     Popup,
+    /// <summary>Wait a moment for a mode's second key, then rewrite with that mode or else the default one.</summary>
+    SecondKey,
 }
 
 /// <summary>How long a mode's result is expected to be compared with the text (§3.3 of the 2.0 plan).</summary>
@@ -39,12 +41,20 @@ internal sealed class ShortcutSettings
     public const string DefaultRewriteSelection = "Ctrl+Shift+Alt+F";
     public const string DefaultRewriteClipboard = "Ctrl+Shift+Alt+V";
 
+    public const int DefaultSecondKeyWaitMs = 1000;
+    public const int MinSecondKeyWaitMs = 100;
+    public const int MaxSecondKeyWaitMs = 10_000;
+    public static readonly string SecondKeyWaitError =
+        $"The wait for the second key must be a whole number from {MinSecondKeyWaitMs} to {MaxSecondKeyWaitMs} milliseconds.";
+
     /// <summary>Copies the selection, rewrites it and pastes the result over it. Empty means no shortcut.</summary>
     public string RewriteSelection { get; set; } = DefaultRewriteSelection;
     /// <summary>Rewrites the text on the clipboard. Empty means no shortcut.</summary>
     public string RewriteClipboard { get; set; } = DefaultRewriteClipboard;
     public MainShortcutBehavior MainShortcutBehavior { get; set; } = MainShortcutBehavior.DefaultMode;
     public string DefaultModeId { get; set; } = DefaultModes.ImproveId;
+    /// <summary>With <see cref="MainShortcutBehavior.SecondKey"/>: how long to wait for the second key.</summary>
+    public int SecondKeyWaitMs { get; set; } = DefaultSecondKeyWaitMs;
     public bool WarnAboutConflicts { get; set; } = true;
 
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
@@ -67,6 +77,11 @@ internal sealed class Mode
     public string SelectionShortcut { get; set; } = "";
     /// <summary>Runs Rewrite clipboard with this mode. Always registered when set.</summary>
     public string ClipboardShortcut { get; set; } = "";
+    /// <summary>
+    /// The key that chooses this mode after a main shortcut, with <see cref="MainShortcutBehavior.SecondKey"/>. Empty
+    /// means none. In files without it, from 2.3 and earlier, the built-in modes get theirs (<see cref="ConfigFormat"/>).
+    /// </summary>
+    public string SecondKey { get; set; } = "";
 
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 

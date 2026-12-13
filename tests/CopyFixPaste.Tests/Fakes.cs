@@ -86,7 +86,7 @@ internal sealed class FakeEnvironment : IInputEnvironment
 
     public ForegroundInfo? GetForeground() => Foreground;
     public IntPtr ForegroundWindow => Foreground?.Window ?? IntPtr.Zero;
-    public bool AnyKeyDown(IReadOnlyList<int> virtualKeys) => KeysDown();
+    public bool AnyKeyDown(IReadOnlyList<int> virtualKeys) => Down is null ? KeysDown() : virtualKeys.Any(Down.Contains);
     public void SendMaskKey() => MaskKeys++;
 
     public ClipboardOwnerRelation GetClipboardOwnerRelation(ForegroundInfo foreground) =>
@@ -126,6 +126,21 @@ internal sealed class FakeEnvironment : IInputEnvironment
     {
         UserInput = onUserInput;
         return new Unsubscribe(() => UserInput = null);
+    }
+
+    // The keyboard taken for a second key
+    /// <summary>The handlers while the keys are intercepted, otherwise null.</summary>
+    public Func<int, bool, bool>? OnKey { get; private set; }
+    public Action? OnClick { get; private set; }
+    public bool CanIntercept { get; set; } = true;
+    /// <summary>The keys Windows sees as down. While it is null, <see cref="KeysDown"/> answers.</summary>
+    public HashSet<int>? Down { get; set; }
+
+    public IDisposable? InterceptKeys(Func<int, bool, bool> onKey, Action onClick)
+    {
+        if (!CanIntercept) return null;
+        (OnKey, OnClick) = (onKey, onClick);
+        return new Unsubscribe(() => (OnKey, OnClick) = (null, null));
     }
 
     private sealed class Unsubscribe(Action action) : IDisposable
@@ -180,6 +195,19 @@ internal sealed class FakeCapture(Func<CaptureResult> result) : ISelectionCaptur
     {
         Calls++;
         return Task.FromResult(result());
+    }
+}
+
+/// <summary>Answers the wait for a second key when the test sets <see cref="Answer"/>.</summary>
+internal sealed class FakeSecondKeys : ISecondKeyListener
+{
+    public TaskCompletionSource<SecondKeyChoice> Answer { get; } = new();
+    public List<(HotkeyChord Trigger, IReadOnlyDictionary<HotkeyChord, string> Keys, TimeSpan Timeout)> Waits { get; } = [];
+
+    public Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout, CancellationToken ct)
+    {
+        Waits.Add((trigger, keys, timeout));
+        return Answer.Task.WaitAsync(ct);
     }
 }
 
@@ -411,4 +439,10 @@ internal sealed class SteppedClock(DateTimeOffset now) : TimeProvider
             return ValueTask.CompletedTask;
         }
     }
+}
+
+internal static class TestChords
+{
+    public static HotkeyChord Parse(string text) =>
+        HotkeyParser.TryParse(text, out var chord, out var error) ? chord : throw new ArgumentException(error);
 }

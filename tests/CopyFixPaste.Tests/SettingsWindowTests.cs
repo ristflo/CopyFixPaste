@@ -435,6 +435,47 @@ public class SettingsWindowTests
     });
 
     [Fact]
+    public void Second_keys_are_shown_once_turned_on_and_saved() => UiThread.Run(() =>
+    {
+        using var h = new SettingsHarness();
+        var w = h.Window;
+        Assert.Equal(Visibility.Collapsed, w.rowSecondKeyWait.Visibility);
+        Assert.Equal(Visibility.Collapsed, w.rowModeSecondKey.Visibility);
+        Assert.Equal(2, Overview(w).Count);
+
+        w.rdoWaitForKey.IsChecked = true;
+        Assert.Equal(Visibility.Visible, w.rowSecondKeyWait.Visibility);
+        Assert.Equal(Visibility.Visible, w.rowModeSecondKey.Visibility);
+        Assert.True(w.cmbDefaultMode.IsEnabled); // used when the time runs out
+        Assert.Equal("G", w.txtModeSecondKey.Text);
+        Assert.Equal(["then G", "then I", "then R", "then P"], Overview(w).Skip(2).Select(r => r.Keys));
+
+        w.txtSecondKeyWait.Text = "soon";
+        w.RefreshSaveButton();
+        Assert.Equal(ShortcutSettings.SecondKeyWaitError, w.txtStatus.Text);
+        w.txtSecondKeyWait.Text = "600";
+        Click(w.btnSave);
+
+        var saved = h.Reload().Shortcuts;
+        Assert.Equal((MainShortcutBehavior.SecondKey, 600), (saved.MainShortcutBehavior, saved.SecondKeyWaitMs));
+        Assert.Equal(2, h.Registrar.Registered.Count); // second keys are not registered with Windows
+    });
+
+    [Fact]
+    public void A_second_key_used_twice_is_reported_and_not_saved() => UiThread.Run(() =>
+    {
+        using var h = new SettingsHarness(config => config.Modes[0].SecondKey = "P");
+        var w = h.Window;
+        Assert.Equal("", w.warnModeSecondKey.Text); // not in use, so no problem
+
+        w.rdoWaitForKey.IsChecked = true;
+        Assert.Contains("Generate prompt", (string)w.warnModeSecondKey.ToolTip, StringComparison.Ordinal);
+        w.RefreshSaveButton();
+        Assert.Contains("Generate prompt", w.txtStatus.Text, StringComparison.Ordinal);
+        Assert.Equal(Visibility.Collapsed, w.btnSave.Visibility);
+    });
+
+    [Fact]
     public void An_empty_main_shortcut_says_what_still_works() => UiThread.Run(() =>
     {
         using var h = new SettingsHarness(config =>

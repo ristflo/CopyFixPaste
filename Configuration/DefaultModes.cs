@@ -23,11 +23,21 @@ internal static class DefaultModes
     /// <summary>The built-in modes in their default order, as new objects.</summary>
     public static List<Mode> Create() =>
     [
-        new() { Id = GrammarId, Name = "Grammar only", Prompt = GrammarPrompt, ExpectedLength = ExpectedLength.Same },
-        new() { Id = ImproveId, Name = "Improve text", Prompt = ImprovePrompt, ExpectedLength = ExpectedLength.Same },
-        new() { Id = ProfessionalId, Name = "Professional rewrite", Prompt = ProfessionalPrompt, ExpectedLength = ExpectedLength.Any },
-        new() { Id = PromptId, Name = "Generate prompt", Prompt = PromptPrompt, ExpectedLength = ExpectedLength.Any },
+        new() { Id = GrammarId, Name = "Grammar only", Prompt = GrammarPrompt, ExpectedLength = ExpectedLength.Same, SecondKey = DefaultSecondKey(GrammarId) },
+        new() { Id = ImproveId, Name = "Improve text", Prompt = ImprovePrompt, ExpectedLength = ExpectedLength.Same, SecondKey = DefaultSecondKey(ImproveId) },
+        new() { Id = ProfessionalId, Name = "Professional rewrite", Prompt = ProfessionalPrompt, ExpectedLength = ExpectedLength.Any, SecondKey = DefaultSecondKey(ProfessionalId) },
+        new() { Id = PromptId, Name = "Generate prompt", Prompt = PromptPrompt, ExpectedLength = ExpectedLength.Any, SecondKey = DefaultSecondKey(PromptId) },
     ];
+
+    /// <summary>The second key a built-in mode comes with; empty for a mode the user added.</summary>
+    public static string DefaultSecondKey(string modeId) => modeId switch
+    {
+        GrammarId => "G",
+        ImproveId => "I",
+        ProfessionalId => "R",
+        PromptId => "P",
+        _ => "",
+    };
 
     /// <summary>The built-in prompt of a built-in mode, or null for a mode the user added.</summary>
     public static string? DefaultPrompt(string modeId) => modeId switch

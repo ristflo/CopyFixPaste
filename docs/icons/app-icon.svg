@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>CopyFixPaste</title>
+  <!-- tools\make-icons.ps1 draws this file. It knows rect, circle, path and the gradients below, with
+       coordinates in the units of the viewBox (userSpaceOnUse), and stops at anything else. -->
+  <defs>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="128" y1="8" x2="128" y2="248">
+      <stop offset="0" stop-color="#1B4A68"/>
+      <stop offset="0.5" stop-color="#10263F"/>
+      <stop offset="1" stop-color="#080F1E"/>
+    </linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="128" cy="8" r="130">
+      <stop offset="0" stop-color="#7FD6DE" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#2F8FA3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="128" y1="8" x2="128" y2="248">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="board" gradientUnits="userSpaceOnUse" x1="128" y1="48" x2="128" y2="218">
+      <stop offset="0" stop-color="#4A5C72"/>
+      <stop offset="1" stop-color="#1A2433"/>
+    </linearGradient>
+    <linearGradient id="paper" gradientUnits="userSpaceOnUse" x1="90" y1="60" x2="170" y2="206">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCE5EE"/>
+    </linearGradient>
+    <linearGradient id="metal" gradientUnits="userSpaceOnUse" x1="128" y1="30" x2="128" y2="74">
+      <stop offset="0" stop-color="#F4F8FB"/>
+      <stop offset="1" stop-color="#93A5B6"/>
+    </linearGradient>
+    <linearGradient id="trail" gradientUnits="userSpaceOnUse" x1="36" y1="150" x2="208" y2="90">
+      <stop offset="0" stop-color="#7FEAF2"/>
+      <stop offset="0.5" stop-color="#12A5BC"/>
+      <stop offset="1" stop-color="#7FEAF2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Tile -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glow)"/>
+  <rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="url(#rim)" stroke-width="2"/>
+
+  <!-- Clipboard: shadow, board, paper -->
+  <rect x="62" y="56" width="132" height="168" rx="12" fill="#000000" fill-opacity="0.3"/>
+  <rect x="62" y="50" width="132" height="168" rx="12" fill="url(#board)" stroke="#9DB0C2" stroke-width="2"/>
+  <rect x="72" y="60" width="112" height="148" rx="4" fill="url(#paper)"/>
+
+  <!-- Text. The lines leave room for the wand and its trail. -->
+  <path fill="none" stroke="#8797A9" stroke-width="5" stroke-linecap="round" d="M86 90H170M86 102H170M86 114H126M86 128H112M86 184H170M86 196H140"/>
+
+  <!-- Clip: ring and plate, then the lip that holds the paper -->
+  <path fill="url(#metal)" fill-rule="evenodd" d="M116 48V44A12 12 0 0 1 140 44V48H152A5 5 0 0 1 157 53V64H99V53A5 5 0 0 1 104 48ZM123 44A5 5 0 1 0 133 44A5 5 0 1 0 123 44Z"/>
+  <rect x="92" y="60" width="72" height="15" rx="6" fill="url(#metal)" stroke="#5C6F82" stroke-width="1.5"/>
+
+  <!-- Trail of the wand, to the left and to the right of its tip -->
+  <path fill="url(#trail)" d="M148 128C126 154 94 172 62 166C44 162 35 150 35 136C40 149 49 156 64 157C94 159 124 146 148 128Z"/>
+  <path fill="none" stroke="url(#trail)" stroke-width="2.5" stroke-linecap="round" d="M146 132C128 160 96 182 64 178C54 177 47 173 43 168"/>
+  <path fill="url(#trail)" d="M148 128C174 126 200 118 211 98C217 86 214 75 208 69C210 80 209 88 203 95C192 109 172 119 148 128Z"/>
+
+  <!-- Wand: shadow, silver edge, dark body, white tip -->
+  <path fill="none" stroke="#000000" stroke-opacity="0.22" stroke-width="14" stroke-linecap="round" d="M152 138L212 198"/>
+  <path fill="none" stroke="#D5E0E9" stroke-width="15" stroke-linecap="round" d="M150 130L212 192"/>
+  <path fill="none" stroke="#1B2638" stroke-width="10" stroke-linecap="round" d="M150 130L212 192"/>
+  <path fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" d="M150 130L162 142"/>
+  <path fill="none" stroke="#6C8097" stroke-width="2" stroke-linecap="round" d="M170 147L211 188"/>
+
+  <!-- Sparkles -->
+  <path fill="#F7A90C" d="M140 98Q142 118 162 120Q142 122 140 142Q138 122 118 120Q138 118 140 98Z"/>
+  <path fill="#FFD166" d="M212 46Q213 57 224 58Q213 59 212 70Q211 59 200 58Q211 57 212 46Z"/>
+  <path fill="#7FEAF2" d="M226 100Q227 107 234 108Q227 109 226 116Q225 109 218 108Q225 107 226 100Z"/>
+  <path fill="#7FEAF2" d="M36 108Q37 117 46 118Q37 119 36 128Q35 119 26 118Q35 117 36 108Z"/>
+  <path fill="#FFD166" d="M34 174Q35 183 44 184Q35 185 34 194Q33 185 24 184Q33 183 34 174Z"/>
+  <circle cx="50" cy="140" r="2.5" fill="#FFFFFF"/>
+  <circle cx="204" cy="118" r="2.5" fill="#FFFFFF"/>
+  <circle cx="225" cy="82" r="2.5" fill="#FFFFFF"/>
+</svg>

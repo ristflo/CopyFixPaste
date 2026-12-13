@@ -84,15 +84,15 @@ internal sealed class InputWatcher : IDisposable
 
     private IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)
     {
-        if (code >= 0 && !_signalled &&
-            wParam is (WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN) &&
-            ((uint)Marshal.ReadInt32(lParam, MouseFlagsOffset) & LLMHF_INJECTED) == 0 &&
-            CountsAsUserInput(ProcessAt(lParam), SelfProcessId))
-        {
-            Signal();
-        }
+        if (code >= 0 && !_signalled && IsUserClick(wParam, lParam)) Signal();
         return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
     }
+
+    /// <summary>For a low-level mouse hook: a button the user pressed outside CopyFixPaste's own windows.</summary>
+    internal static bool IsUserClick(IntPtr wParam, IntPtr lParam) =>
+        wParam is (WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN or WM_XBUTTONDOWN) &&
+        ((uint)Marshal.ReadInt32(lParam, MouseFlagsOffset) & LLMHF_INJECTED) == 0 &&
+        CountsAsUserInput(ProcessAt(lParam), SelfProcessId);
 
     /// <summary>The process of the window under the click; 0 when unknown. Two cheap calls, fine in a low-level hook.</summary>
     private static uint ProcessAt(IntPtr lParam)

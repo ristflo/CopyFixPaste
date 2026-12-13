@@ -119,7 +119,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
             _statistics = new StatisticsStore(Path.Combine(location.DataFolder, StatisticsStore.FileName));
             var store = _store;
             _coordinator = new OperationCoordinator(_clipboard, capture, _providers, this, () => store.Current, new ResultPaster(_input),
-                _statistics);
+                _statistics, new SecondKeyListener(_input));
             CreateTrayIcon();
             failures = RegisterHotkeys();
             ListenForOtherInstances();
@@ -343,7 +343,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         e.Handled = true;
         if (HotkeyNames.Parse(e.Name) is not { } target) return;
         var chord = MaskAltOrWin(e.Name);
-        RunSafe(new OperationRequest(target.Source, target.ModeId, target.Source == CaptureSource.Selection ? chord : null));
+        RunSafe(new OperationRequest(target.Source, target.ModeId, chord));
     }
 
     /// <summary>

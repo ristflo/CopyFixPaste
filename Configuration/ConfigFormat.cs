@@ -62,7 +62,20 @@ internal static class ConfigFormat
     {
         var config = document.Deserialize<AppConfig>(Options) ?? throw new JsonException("The settings file is empty.");
         config.Normalize();
+        AddDefaultSecondKeys(document, config);
         return config;
+    }
+
+    /// <summary>Gives the built-in modes of a file without second keys their default ones, unless another mode has the key.</summary>
+    private static void AddDefaultSecondKeys(JsonObject document, AppConfig config)
+    {
+        if (document["Modes"] is not JsonArray modes) return;
+        foreach (var entry in modes.OfType<JsonObject>().Where(m => !m.ContainsKey(nameof(Mode.SecondKey))))
+        {
+            if (entry["Id"] is not JsonValue value || !value.TryGetValue<string>(out var id) || config.FindMode(id) is not { } mode) continue;
+            var key = DefaultModes.DefaultSecondKey(id);
+            if (!config.Modes.Any(m => m.SecondKey == key)) mode.SecondKey = key;
+        }
     }
 }
 

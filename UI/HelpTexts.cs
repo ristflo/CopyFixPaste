@@ -50,6 +50,8 @@ internal static class HelpTexts
                                          "Click the box and press the keys; Backspace clears, Esc keeps the old keys. Always active when set.",
         ["Modes[*].ClipboardShortcut"] = "Rewrites the text on the clipboard with this mode, without sending keystrokes. " +
                                          "Click the box and press the keys. Always active when set.",
+        ["Modes[*].SecondKey"] = "Press this key right after a main shortcut to rewrite with this mode. With or without Ctrl, Alt, Shift or " +
+                                 "Win. Click the box and press the key; Backspace clears, Esc keeps the old one.",
 
         // Shortcuts
         ["Shortcuts.RewriteSelection"] = "Copies the selected text, rewrites it and pastes the result over it. A global shortcut overrides " +
@@ -58,8 +60,11 @@ internal static class HelpTexts
                                          "Also in the tray menu.",
         ["Shortcuts.Clear"] = "Removes this shortcut.",
         ["Shortcuts.MainShortcutBehavior"] = "Use the default mode: the two main shortcuts rewrite at once. Ask with the popup: they show " +
-                                             "the modes at the pointer, and you choose one with a click, its number or its underlined letter.",
-        ["Shortcuts.DefaultModeId"] = "The mode the two main shortcuts use when they don't ask.",
+                                             "the modes at the pointer. Wait for a second key: press a mode's second key right after the shortcut.",
+        ["Shortcuts.SecondKeyWaitMs"] = "How long a main shortcut waits for a mode's second key before it uses the default mode; the text is " +
+                                        "already copied meanwhile. Press the shortcut again to use the default mode at once, or Esc to cancel. " +
+                                        "Other keys are ignored.",
+        ["Shortcuts.DefaultModeId"] = "The mode the two main shortcuts use when they don't ask, or when no second key is pressed in time.",
         ["Shortcuts.WarnAboutConflicts"] = "Warns about keys that popular apps or Windows use, keys another program holds right now, and " +
                                            "Ctrl+Alt, which is AltGr on many keyboards. Shortcuts that can't be registered are always reported.",
         ["Shortcuts.Overview"] = "Every shortcut that is set, with what it runs. Point at a status to read all its warnings.",

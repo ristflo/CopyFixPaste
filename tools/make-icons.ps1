@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-    Renders Assets\copy-check.svg into the tray icons Assets\tray.ico and Assets\tray-dark.ico.
+    Renders the SVG drawings in Assets into the icon files: copy-check.svg into the tray icons
+    Assets\tray.ico and Assets\tray-dark.ico, app-icon.svg and app-icon-small.svg into app.ico.
 
 .DESCRIPTION
-    Run this after changing the SVG. tray.ico has black lines for a light taskbar; tray-dark.ico has
+    Run this after changing an SVG. tray.ico has black lines for a light taskbar; tray-dark.ico has
     white lines for a dark taskbar. Each file holds one image per tray size, from 16 px (100 % display
     scale) to 64 px.
 
@@ -12,17 +13,21 @@
     drawing move to pixel boundaries, every line and gap gets a whole number of pixels, and the rest
     of the drawing is stretched between them.
 
-    The script reads only what the icon uses: <rect> and <path> with fill, stroke, stroke-width,
-    stroke-linecap and stroke-linejoin. It needs PowerShell 7 on Windows and nothing else.
+    app.ico is the icon of the exe and the windows. It has images from 16 to 256 px, scaled without
+    fitting. Up to 64 px they come from app-icon-small.svg, which has fewer and thicker parts.
+
+    The script reads only what the drawings use. Tray icons: <rect> and <path> with fill, stroke,
+    stroke-width, stroke-linecap and stroke-linejoin. Program icon: also <circle>, opacity and
+    gradients, and it stops at any other element. It needs PowerShell 7 on Windows and nothing else.
 
 .PARAMETER PreviewFolder
     Also writes each rendered size as a PNG into this folder.
 
 .PARAMETER DocsFolder
-    Instead of the tray icons, writes the icon for documentation into this folder: icon.svg and
+    Instead of the icon files, writes the icons for documentation into this folder: icon.svg and
     icon-<size>.png with black lines for light backgrounds, icon-dark.svg and icon-dark-<size>.png with
-    white lines for dark ones, at 256, 512 and 1024 px. Also app-icon-256.png: app.ico, the icon of the
-    exe and the windows, at the one size it has. Nothing else is changed.
+    white lines for dark ones, and the program icon as app-icon.svg and app-icon-<size>.png, at 256,
+    512 and 1024 px. Nothing else is changed.
 
 .EXAMPLE
     tools\make-icons.ps1 -DocsFolder docs\icons
@@ -33,7 +38,11 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore, WindowsBase
 
 $assets = Join-Path (Split-Path $PSScriptRoot -Parent) 'Assets'
+$appIcon = Join-Path (Split-Path $PSScriptRoot -Parent) 'app.ico'
 $sizes = 16, 20, 24, 32, 40, 48, 64
+$appSizes = 16, 20, 24, 32, 40, 48, 64, 128, 256
+# In pixels. Up to this size the program icon is drawn from app-icon-small.svg.
+$maxSmall = 64
 
 # Line and check-mark colours per taskbar. The green is lighter on the dark taskbar to keep its contrast.
 $variants = @(
@@ -187,19 +196,110 @@ function Get-Pixels([xml]$svg, [double]$viewSize, [int]$size, [hashtable]$colors
     }
     $dc.Close()
 
+    return , (Get-VisualPixels $visual $size $previewName)
+}
+
+# Renders a visual and returns its pixels as BGRA with straight alpha, top row first.
+function Get-VisualPixels($visual, [int]$size, [string]$previewName) {
     $bitmap = [Windows.Media.Imaging.RenderTargetBitmap]::new($size, $size, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($visual)
     $straight = [Windows.Media.Imaging.FormatConvertedBitmap]::new($bitmap, [Windows.Media.PixelFormats]::Bgra32, $null, 0)
     $pixels = [byte[]]::new($size * $size * 4)
     $straight.CopyPixels($pixels, $size * 4, 0)
 
-    if ($PreviewFolder) {
-        $encoder = [Windows.Media.Imaging.PngBitmapEncoder]::new()
-        $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($straight))
-        $stream = [IO.File]::Create((Join-Path $PreviewFolder "$previewName-$size.png"))
-        try { $encoder.Save($stream) } finally { $stream.Dispose() }
-    }
+    if ($PreviewFolder) { [IO.File]::WriteAllBytes((Join-Path $PreviewFolder "$previewName-$size.png"), (Get-Png $pixels $size)) }
     return , $pixels
+}
+
+# The pixels as a PNG file.
+function Get-Png([byte[]]$pixels, [int]$size) {
+    $source = [Windows.Media.Imaging.BitmapSource]::Create($size, $size, 96, 96, [Windows.Media.PixelFormats]::Bgra32, $null, $pixels, $size * 4)
+    $encoder = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($source))
+    $stream = [IO.MemoryStream]::new()
+    $encoder.Save($stream)
+    return , $stream.ToArray()
+}
+
+function Get-Color([string]$color, [double]$opacity) {
+    $value = [Windows.Media.ColorConverter]::ConvertFromString($color)
+    return [Windows.Media.Color]::FromArgb([byte](Get-Rounded (255 * $opacity)), $value.R, $value.G, $value.B)
+}
+
+# The brush for a fill or stroke: a colour, or a gradient of the drawing named as url(#id).
+function Get-Brush([xml]$svg, $node, [string]$name) {
+    $paint = $node.GetAttribute($name)
+    if (-not $paint -or $paint -eq 'none') { return $null }
+    $opacity = Get-Number $node "$name-opacity" 1
+    if ($paint -notmatch '^url\(#(.+)\)$') { return [Windows.Media.SolidColorBrush]::new((Get-Color $paint $opacity)) }
+
+    $id = $Matches[1]
+    $gradient = $svg.SelectSingleNode("//*[@id='$id']")
+    if (-not $gradient -or $gradient.GetAttribute('gradientUnits') -ne 'userSpaceOnUse') { throw "The gradient '$id' is missing or is not in userSpaceOnUse units." }
+    if ($gradient.LocalName -eq 'linearGradient') {
+        $brush = [Windows.Media.LinearGradientBrush]::new()
+        $brush.StartPoint = [Windows.Point]::new((Get-Number $gradient x1), (Get-Number $gradient y1))
+        $brush.EndPoint = [Windows.Point]::new((Get-Number $gradient x2), (Get-Number $gradient y2))
+    }
+    else {
+        $brush = [Windows.Media.RadialGradientBrush]::new()
+        $brush.Center = $brush.GradientOrigin = [Windows.Point]::new((Get-Number $gradient cx), (Get-Number $gradient cy))
+        $brush.RadiusX = $brush.RadiusY = Get-Number $gradient r
+    }
+    $brush.MappingMode = 'Absolute'
+    $brush.Opacity = $opacity
+    foreach ($stop in $gradient.ChildNodes) {
+        if ($stop.LocalName -ne 'stop') { continue }
+        $color = Get-Color $stop.GetAttribute('stop-color') (Get-Number $stop 'stop-opacity' 1)
+        $brush.GradientStops.Add([Windows.Media.GradientStop]::new($color, (Get-Number $stop offset)))
+    }
+    return $brush
+}
+
+# Draws the program icon at one size, scaled as it is, and returns the pixels like Get-Pixels.
+function Get-AppPixels([int]$size) {
+    $file = if ($size -le $maxSmall) { 'app-icon-small.svg' } else { 'app-icon.svg' }
+    [xml]$svg = Get-Content (Join-Path $assets $file) -Raw
+    $scale = $size / (Get-ViewSize $svg)
+
+    $visual = [Windows.Media.DrawingVisual]::new()
+    $dc = $visual.RenderOpen()
+    $dc.PushTransform([Windows.Media.ScaleTransform]::new($scale, $scale))
+    foreach ($node in $svg.DocumentElement.ChildNodes) {
+        if ($node.NodeType -ne 'Element' -or $node.LocalName -in 'title', 'defs') { continue }
+        switch ($node.LocalName) {
+            'rect' {
+                $rect = [Windows.Rect]::new((Get-Number $node x), (Get-Number $node y), (Get-Number $node width), (Get-Number $node height))
+                $radius = Get-Number $node rx
+                $geometry = [Windows.Media.RectangleGeometry]::new($rect, $radius, $radius)
+            }
+            'circle' {
+                $radius = Get-Number $node r
+                $geometry = [Windows.Media.EllipseGeometry]::new([Windows.Point]::new((Get-Number $node cx), (Get-Number $node cy)), $radius, $radius)
+            }
+            'path' {
+                $rule = if ($node.GetAttribute('fill-rule') -eq 'evenodd') { 'F0' } else { 'F1' }
+                $geometry = [Windows.Media.Geometry]::Parse($rule + $node.GetAttribute('d'))
+            }
+            default { throw "${file}: <$($node.LocalName)> is not supported." }
+        }
+        $pen = $null
+        $stroke = Get-Brush $svg $node 'stroke'
+        if ($stroke) {
+            $pen = [Windows.Media.Pen]::new($stroke, (Get-Number $node 'stroke-width' 1))
+            if ($node.GetAttribute('stroke-linecap') -eq 'round') { $pen.StartLineCap = $pen.EndLineCap = 'Round' }
+            if ($node.GetAttribute('stroke-linejoin') -eq 'round') { $pen.LineJoin = 'Round' }
+        }
+        $dc.DrawGeometry((Get-Brush $svg $node 'fill'), $pen, $geometry)
+    }
+    $dc.Close()
+    return , (Get-VisualPixels $visual $size 'app-icon')
+}
+
+function Get-ViewSize([xml]$svg) {
+    $viewBox = $svg.DocumentElement.GetAttribute('viewBox') -split '\s+' | ForEach-Object { [double]$_ }
+    if ($viewBox[0] -ne 0 -or $viewBox[1] -ne 0 -or $viewBox[2] -ne $viewBox[3]) { throw 'The viewBox must be square and start at 0 0.' }
+    return $viewBox[2]
 }
 
 # One ICO image: a 32-bit bitmap (bottom row first, height doubled in the header) and an empty mask.
@@ -217,9 +317,27 @@ function Get-IconImage([byte[]]$pixels, [int]$size) {
     return , $stream.ToArray()
 }
 
+# Writes an ICO file with one image per size.
+function Write-IconFile([string]$target, [int[]]$sizes, [object[]]$images) {
+    $writer = [IO.BinaryWriter]::new([IO.File]::Create($target))
+    try {
+        $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$sizes.Count)
+        $offset = 6 + 16 * $sizes.Count
+        for ($i = 0; $i -lt $sizes.Count; $i++) {
+            $side = [byte]($sizes[$i] % 256) # 0 stands for 256
+            $writer.Write($side); $writer.Write($side); $writer.Write([byte]0); $writer.Write([byte]0)
+            $writer.Write([uint16]1); $writer.Write([uint16]32)
+            $writer.Write([uint32]$images[$i].Length); $writer.Write([uint32]$offset)
+            $offset += $images[$i].Length
+        }
+        foreach ($image in $images) { $writer.Write([byte[]]$image) }
+    }
+    finally { $writer.Dispose() }
+    "$(Split-Path $target -Leaf): $($sizes -join ', ') px, $((Get-Item $target).Length) bytes"
+}
+
 [xml]$svg = Get-Content (Join-Path $assets 'copy-check.svg') -Raw
-$viewBox = $svg.DocumentElement.GetAttribute('viewBox') -split '\s+' | ForEach-Object { [double]$_ }
-if ($viewBox[0] -ne 0 -or $viewBox[1] -ne 0 -or $viewBox[2] -ne $viewBox[3]) { throw 'The viewBox must be square and start at 0 0.' }
+$viewSize = Get-ViewSize $svg
 if ($PreviewFolder) { New-Item -ItemType Directory -Force $PreviewFolder | Out-Null }
 
 if ($DocsFolder) {
@@ -227,18 +345,14 @@ if ($DocsFolder) {
     $PreviewFolder = $DocsFolder # Get-Pixels writes each size there as <name>-<size>.png
     $svgText = Get-Content (Join-Path $assets 'copy-check.svg') -Raw
     foreach ($variant in $variants) {
-        foreach ($size in 256, 512, 1024) { [void](Get-Pixels $svg $viewBox[2] $size $variant.Colors $variant.Docs) }
+        foreach ($size in 256, 512, 1024) { [void](Get-Pixels $svg $viewSize $size $variant.Colors $variant.Docs) }
         $text = $svgText
         foreach ($entry in $variant.Colors.GetEnumerator()) { $text = $text.Replace("`"$($entry.Key)`"", "`"$($entry.Value)`"") }
         [IO.File]::WriteAllText((Join-Path $DocsFolder "$($variant.Docs).svg"), $text, [Text.UTF8Encoding]::new($false))
     }
 
-    # app.ico holds one 256 px image. Its transparency is in the icon's mask, which System.Drawing applies.
-    Add-Type -AssemblyName System.Drawing
-    $icon = [Drawing.Icon]::new((Join-Path (Split-Path $assets -Parent) 'app.ico'), 256, 256)
-    $bitmap = $icon.ToBitmap()
-    try { $bitmap.Save((Join-Path $DocsFolder 'app-icon-256.png'), [Drawing.Imaging.ImageFormat]::Png) }
-    finally { $bitmap.Dispose(); $icon.Dispose() }
+    foreach ($size in 256, 512, 1024) { [void](Get-AppPixels $size) }
+    Copy-Item (Join-Path $assets 'app-icon.svg') $DocsFolder
 
     Get-ChildItem $DocsFolder | ForEach-Object { "$($_.Name): $($_.Length) bytes" }
     return
@@ -246,21 +360,14 @@ if ($DocsFolder) {
 
 foreach ($variant in $variants) {
     $name = [IO.Path]::GetFileNameWithoutExtension($variant.File)
-    $images = foreach ($size in $sizes) { , (Get-IconImage (Get-Pixels $svg $viewBox[2] $size $variant.Colors $name) $size) }
+    $images = foreach ($size in $sizes) { , (Get-IconImage (Get-Pixels $svg $viewSize $size $variant.Colors $name) $size) }
 
-    $target = Join-Path $assets $variant.File
-    $writer = [IO.BinaryWriter]::new([IO.File]::Create($target))
-    try {
-        $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$sizes.Count)
-        $offset = 6 + 16 * $sizes.Count
-        for ($i = 0; $i -lt $sizes.Count; $i++) {
-            $writer.Write([byte]$sizes[$i]); $writer.Write([byte]$sizes[$i]); $writer.Write([byte]0); $writer.Write([byte]0)
-            $writer.Write([uint16]1); $writer.Write([uint16]32)
-            $writer.Write([uint32]$images[$i].Length); $writer.Write([uint32]$offset)
-            $offset += $images[$i].Length
-        }
-        foreach ($image in $images) { $writer.Write($image) }
-    }
-    finally { $writer.Dispose() }
-    "$($variant.File): $($sizes -join ', ') px, $((Get-Item $target).Length) bytes"
+    Write-IconFile (Join-Path $assets $variant.File) $sizes $images
 }
+
+# The 256 px image is stored as a PNG, as usual in icon files, which keeps the file small.
+$images = foreach ($size in $appSizes) {
+    $pixels = Get-AppPixels $size
+    if ($size -ge 256) { , (Get-Png $pixels $size) } else { , (Get-IconImage $pixels $size) }
+}
+Write-IconFile $appIcon $appSizes $images

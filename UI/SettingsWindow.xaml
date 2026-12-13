@@ -189,6 +189,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
 
                             <local:SettingRow Style="{StaticResource Column}" Label="Provider" local:Help.Key="Modes[*].Provider">
@@ -222,6 +223,18 @@
                             <!-- One line each: the full warning is in the tooltip and in the Shortcuts overview. -->
                             <TextBlock x:Name="warnModeSelection" Grid.Row="3" Style="{StaticResource WarnCompact}" Margin="0,4,0,0"/>
                             <TextBlock x:Name="warnModeClipboard" Grid.Row="3" Grid.Column="2" Style="{StaticResource WarnCompact}" Margin="0,4,0,0"/>
+                            <!-- Shown only while the main shortcuts wait for a second key. The label is beside it to save height. -->
+                            <local:SettingRow x:Name="rowModeSecondKey" Grid.Row="4" Grid.ColumnSpan="3" Label="Second key" LabelWidth="80"
+                                              Margin="0,8,0,0" local:Help.Key="Modes[*].SecondKey">
+                                <DockPanel>
+                                    <DockPanel Width="160" KeyboardNavigation.TabNavigation="Local">
+                                        <Button Style="{StaticResource ClearShortcut}" Tag="{Binding ElementName=txtModeSecondKey}"/>
+                                        <TextBox x:Name="txtModeSecondKey" Style="{StaticResource ShortcutRecorder}"/>
+                                    </DockPanel>
+                                    <!-- Only the error icon fits; its tooltip and the status line give the problem. -->
+                                    <TextBlock x:Name="warnModeSecondKey" Style="{StaticResource Glyph}" Margin="8,0,0,0"/>
+                                </DockPanel>
+                            </local:SettingRow>
                         </Grid>
                     </Grid>
                 </Grid>
@@ -254,9 +267,17 @@
                             <WrapPanel>
                                 <RadioButton x:Name="rdoUseDefaultMode" Content="Use the default mode" GroupName="MainBehavior" Margin="0,0,20,0"
                                              Checked="MainBehavior_Changed"/>
-                                <RadioButton x:Name="rdoAskWithPopup" Content="Ask with the popup" GroupName="MainBehavior"
+                                <RadioButton x:Name="rdoAskWithPopup" Content="Ask with the popup" GroupName="MainBehavior" Margin="0,0,20,0"
+                                             Checked="MainBehavior_Changed"/>
+                                <RadioButton x:Name="rdoWaitForKey" Content="Wait for a second key" GroupName="MainBehavior"
                                              Checked="MainBehavior_Changed"/>
                             </WrapPanel>
+                        </local:SettingRow>
+                        <local:SettingRow x:Name="rowSecondKeyWait" Label="Longest wait" local:Help.Key="Shortcuts.SecondKeyWaitMs">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBox x:Name="txtSecondKeyWait" Width="72" MaxLength="5"/>
+                                <TextBlock Text="ms, then the default mode" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </local:SettingRow>
                         <local:SettingRow Label="Default mode" local:Help.Key="Shortcuts.DefaultModeId">
                             <ComboBox x:Name="cmbDefaultMode" Width="260" HorizontalAlignment="Left" SelectionChanged="DefaultModeCombo_Changed"/>

@@ -11,7 +11,7 @@ namespace CopyFixPaste;
 /// <param name="Details">Every conflict, one per line, for the tooltip; null when there is none.</param>
 internal sealed record ShortcutOverviewRow(string Keys, string Runs, string Glyph, Brush Brush, string Summary, string? Details);
 
-// The shortcut recorders (two on the Shortcuts tab, two in the mode editor), the conflict warnings and the overview.
+// The shortcut recorders (two on the Shortcuts tab, two in the mode editor and its second key), the conflict warnings and the overview.
 // While a recorder has the keyboard focus the global shortcuts are suspended, so it receives the keys; they are
 // registered again when it loses the focus, when the window is deactivated and when it closes.
 internal partial class SettingsWindow
@@ -36,8 +36,13 @@ internal partial class SettingsWindow
             return (HotkeyNames.ForMode(mode.Id, CaptureSource.Selection), () => mode.SelectionShortcut, v => mode.SelectionShortcut = v, warnModeSelection);
         if (box == txtModeClipboard)
             return (HotkeyNames.ForMode(mode.Id, CaptureSource.Clipboard), () => mode.ClipboardShortcut, v => mode.ClipboardShortcut = v, warnModeClipboard);
+        if (box == txtModeSecondKey)
+            return (SecondKeyName(mode), () => mode.SecondKey, v => mode.SecondKey = v, warnModeSecondKey);
         return null;
     }
+
+    /// <summary>A second key is not registered with Windows; the name only tells the recorders apart.</summary>
+    private static string SecondKeyName(Mode mode) => $"SecondKey:{mode.Id}";
 
     private static void SetRecorder(TextBox box, string value) => box.Text = value;
 
@@ -89,7 +94,7 @@ internal partial class SettingsWindow
     private void Recorder_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (sender is not TextBox box) return;
-        var input = RecorderInput.Interpret(e.Key, e.SystemKey, Keyboard.Modifiers);
+        var input = RecorderInput.Interpret(e.Key, e.SystemKey, Keyboard.Modifiers, secondKey: box == txtModeSecondKey);
         if (input.Action == RecorderAction.Pass) return;
         e.Handled = true;
 
@@ -119,12 +124,23 @@ internal partial class SettingsWindow
     private void MainBehavior_Changed(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        _draft.Shortcuts.MainShortcutBehavior = rdoAskWithPopup.IsChecked == true ? MainShortcutBehavior.Popup : MainShortcutBehavior.DefaultMode;
+        _draft.Shortcuts.MainShortcutBehavior = rdoAskWithPopup.IsChecked == true ? MainShortcutBehavior.Popup
+            : rdoWaitForKey.IsChecked == true ? MainShortcutBehavior.SecondKey : MainShortcutBehavior.DefaultMode;
         RefreshMainBehavior();
+        RefreshShortcutWarnings();
     }
 
-    /// <summary>With the popup the main shortcuts ask each time, so the default mode is not used by them.</summary>
-    private void RefreshMainBehavior() => cmbDefaultMode.IsEnabled = _draft.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.DefaultMode;
+    private bool WaitsForSecondKey => _draft.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.SecondKey;
+
+    /// <summary>
+    /// With the popup the main shortcuts ask each time, so the default mode is not used by them. The second keys and
+    /// the wait for them are shown only while they are in use.
+    /// </summary>
+    private void RefreshMainBehavior()
+    {
+        cmbDefaultMode.IsEnabled = _draft.Shortcuts.MainShortcutBehavior != MainShortcutBehavior.Popup;
+        rowSecondKeyWait.Visibility = rowModeSecondKey.Visibility = VisibleIf(WaitsForSecondKey);
+    }
 
     private void DefaultModeCombo_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -164,6 +180,8 @@ internal partial class SettingsWindow
                 ShowWarning(target.Warning, string.Join(" ", list.Select(c => c.Message)), list.Any(c => c.IsError) ? "ErrorText" : "WarningText");
             }
         }
+        var secondKeyProblem = WaitsForSecondKey && CurrentMode is { } current ? _draft.SecondKeyProblem(current) : null;
+        ShowWarning(warnModeSecondKey, secondKeyProblem ?? "", "ErrorText");
         RefreshOverview(conflicts);
     }
 
@@ -190,6 +208,16 @@ internal partial class SettingsWindow
                 ? new(chord.ToString(), runs, GlyphOk, ok, "No known conflict", null)
                 : new(chord.ToString(), runs, isError ? GlyphError : GlyphWarning, isError ? error : warning, list[0].Message,
                     string.Join(Environment.NewLine, list.Select(c => c.Message))));
+        }
+        if (WaitsForSecondKey)
+        {
+            foreach (var mode in _draft.Modes.Where(m => !string.IsNullOrWhiteSpace(m.SecondKey)))
+            {
+                var problem = _draft.SecondKeyProblem(mode);
+                rows.Add(problem is null
+                    ? new($"then {mode.SecondKey}", ModeName(mode), GlyphOk, ok, "After a main shortcut", null)
+                    : new($"then {mode.SecondKey}", ModeName(mode), GlyphError, error, problem, problem));
+            }
         }
         lstOverview.ItemsSource = rows;
     }
@@ -221,7 +249,8 @@ internal partial class SettingsWindow
     private void ShowWarning(TextBlock? line, string text, string brushKey)
     {
         if (line is null) return;
-        line.Text = text;
+        line.Text = line == warnModeSecondKey && text.Length > 0 ? GlyphError : text;
+        if (line == warnModeSecondKey) line.ToolTip = text.Length > 0 ? text : null;
         line.Foreground = (Brush)FindResource(brushKey);
     }
 

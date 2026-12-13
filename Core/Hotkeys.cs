@@ -50,7 +50,14 @@ internal static class HotkeyParser
         Key.LWin, Key.RWin, Key.System, Key.None, Key.ImeProcessed, Key.DeadCharProcessed,
     ];
 
-    public static bool TryParse(string? text, out HotkeyChord chord, out string? error)
+    /// <summary>A global shortcut.</summary>
+    public static bool TryParse(string? text, out HotkeyChord chord, out string? error) => TryParse(text, Validate, out chord, out error);
+
+    /// <summary>A mode's second key, pressed after a main shortcut. It needs no modifier.</summary>
+    public static bool TryParseSecondKey(string? text, out HotkeyChord chord, out string? error) =>
+        TryParse(text, ValidateSecondKey, out chord, out error);
+
+    private static bool TryParse(string? text, Func<HotkeyChord, string?> validate, out HotkeyChord chord, out string? error)
     {
         chord = default;
         error = null;
@@ -112,7 +119,7 @@ internal static class HotkeyParser
         }
 
         var candidate = new HotkeyChord(key.Value, modifiers);
-        error = Validate(candidate);
+        error = validate(candidate);
         if (error is not null) return false;
 
         chord = candidate;
@@ -140,6 +147,14 @@ internal static class HotkeyParser
         return null;
     }
 
+    /// <summary>Returns null when the chord can be a mode's second key, otherwise a reason.</summary>
+    public static string? ValidateSecondKey(HotkeyChord chord)
+    {
+        if (ModifierOnlyKeys.Contains(chord.Key)) return "A second key needs a main key in addition to modifiers.";
+        if (chord.VirtualKey == 0) return $"'{chord.Key}' can't be used as a second key.";
+        return chord == new HotkeyChord(Key.Escape, ModifierKeys.None) ? "Esc cancels the rewrite." : null;
+    }
+
     public static string Format(HotkeyChord chord)
     {
         var parts = new List<string>(5);
@@ -156,6 +171,13 @@ internal static class HotkeyParser
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
         return TryParse(text, out var chord, out _) ? Format(chord) : text.Trim();
+    }
+
+    /// <summary>As <see cref="Normalize"/>, for a mode's second key.</summary>
+    public static string NormalizeSecondKey(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        return TryParseSecondKey(text, out var chord, out _) ? Format(chord) : text.Trim();
     }
 
     private static string KeyName(Key key)

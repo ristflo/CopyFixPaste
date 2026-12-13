@@ -13,10 +13,11 @@ internal enum CaptureSource
 }
 
 /// <param name="ModeId">The mode to use. Null for the two main shortcuts, which ask or use the default mode.</param>
+/// <param name="Trigger">The shortcut that started it; null from the tray menu.</param>
 internal sealed record OperationRequest(CaptureSource Source, string? ModeId = null, HotkeyChord? Trigger = null);
 
 /// <summary>
-/// Runs one rewrite: capture, confirmation and mode choice, the check that the text fits the model, the provider
+/// Runs one rewrite: capture (while waiting for a second key, if set), confirmation and mode choice, the check that the text fits the model, the provider
 /// call, the check of the result's length, clipboard commit and paste-back. The working indicator is shown from
 /// the provider call until the result is delivered. Only one operation is current: starting a new one cancels and
 /// invalidates the previous one. A result reaches the clipboard only if the operation is still current and the
@@ -37,6 +38,7 @@ internal sealed class OperationCoordinator
     private readonly Func<AppConfig> _config;
     private readonly IResultPaster? _paster;
     private readonly IRewriteStatistics? _statistics;
+    private readonly ISecondKeyListener? _secondKeys;
 
     private long _generation;
     private CancellationTokenSource? _active;
@@ -56,8 +58,10 @@ internal sealed class OperationCoordinator
     /// <summary>The provider's answer: text to deliver, or why there is none.</summary>
     private sealed record Rewritten(string? Output = null, Notification? Stop = null, string? TooLong = null);
 
+    /// <param name="secondKeys">Null where keys can't be intercepted: the main shortcuts then never wait for a second key.</param>
     public OperationCoordinator(IClipboardGateway clipboard, ISelectionCapture capture, ITextProvider provider,
-        IOperationUi ui, Func<AppConfig> config, IResultPaster? paster = null, IRewriteStatistics? statistics = null)
+        IOperationUi ui, Func<AppConfig> config, IResultPaster? paster = null, IRewriteStatistics? statistics = null,
+        ISecondKeyListener? secondKeys = null)
     {
         _clipboard = clipboard;
         _capture = capture;
@@ -66,6 +70,7 @@ internal sealed class OperationCoordinator
         _config = config;
         _paster = paster;
         _statistics = statistics;
+        _secondKeys = secondKeys;
     }
 
     public string? LastResult => Volatile.Read(ref _lastResult);
@@ -90,9 +95,30 @@ internal sealed class OperationCoordinator
 
         try
         {
-            CaptureResult capture = request.Source == CaptureSource.Selection
-                ? await _capture.CaptureSelectionAsync(request.Trigger, config.Capture, ct)
-                : await ReadCopiedTextAsync(ct);
+            // The wait for a second key and the capture run at the same time, so the wait costs as little as possible.
+            var choosing = WaitForSecondKey(request, config, ct);
+            var capturing = CaptureAsync(request, config, ct);
+            SecondKeyChoice? choice = null;
+            if (choosing is not null)
+            {
+                stage = "second-key";
+                choice = await choosing;
+                Diagnostics.Log(stage, choice.Outcome.ToString());
+                if (!IsCurrent()) return;
+                if (choice.Outcome == SecondKeyOutcome.Cancelled)
+                {
+                    TryCancel(cts); // also ends a capture that still runs
+                    Show(new("Cancelled", NotificationKind.Info), notifyWindow);
+                    return;
+                }
+                request = request with { ModeId = choice.ModeId };
+                stage = "capture";
+            }
+
+            var capture = await capturing;
+            // The shortcut's modifiers may stay down until the second key is pressed, longer than a capture waits for them.
+            if (choice is not null && capture.Failure == CaptureFailure.KeysHeld && IsCurrent())
+                capture = await CaptureAsync(request, config, ct);
 
             notifyWindow = capture.SourceWindow;
             if (!IsCurrent()) return;
@@ -113,7 +139,7 @@ internal sealed class OperationCoordinator
             // Watch for clicks and typing while waiting: either can move the caret, so pasting afterwards
             // could put the text somewhere else.
             bool paste = request.Source == CaptureSource.Selection && config.Capture.PasteResult && _paster is not null;
-            using var watch = paste ? _paster!.BeginWatch() : null;
+            using var watch = !paste ? null : choice?.UserClicked == true ? new ClickedWatch() : _paster!.BeginWatch();
 
             stage = "rewrite";
             Rewritten rewritten;
@@ -213,6 +239,24 @@ internal sealed class OperationCoordinator
         _shutdown = true;
         TryCancel(Interlocked.Exchange(ref _active, null));
     }
+
+    /// <summary>Starts the wait for a second key, or returns null when this rewrite doesn't wait for one.</summary>
+    private Task<SecondKeyChoice>? WaitForSecondKey(OperationRequest request, AppConfig config, CancellationToken ct)
+    {
+        var shortcuts = config.Shortcuts;
+        if (_secondKeys is null || shortcuts.MainShortcutBehavior != MainShortcutBehavior.SecondKey ||
+            request is not { ModeId: null, Trigger: { } trigger })
+        {
+            return null;
+        }
+        int wait = Math.Clamp(shortcuts.SecondKeyWaitMs, ShortcutSettings.MinSecondKeyWaitMs, ShortcutSettings.MaxSecondKeyWaitMs);
+        return _secondKeys.WaitAsync(trigger, config.SecondKeys(), TimeSpan.FromMilliseconds(wait), ct);
+    }
+
+    private Task<CaptureResult> CaptureAsync(OperationRequest request, AppConfig config, CancellationToken ct) =>
+        request.Source == CaptureSource.Selection
+            ? _capture.CaptureSelectionAsync(request.Trigger, config.Capture, ct)
+            : ReadCopiedTextAsync(ct);
 
     private async Task<CaptureResult> ReadCopiedTextAsync(CancellationToken ct)
     {
@@ -462,6 +506,14 @@ internal sealed class OperationCoordinator
                 ui.SetNetworkWait(false);
             }
         }
+    }
+
+    /// <summary>The user clicked during the wait for a second key, which rules out pasting from the start.</summary>
+    private sealed class ClickedWatch : IPasteWatch
+    {
+        public bool UserActed => true;
+
+        public void Dispose() { }
     }
 
     private static void TryCancel(CancellationTokenSource? cts)

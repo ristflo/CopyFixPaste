@@ -28,7 +28,8 @@ internal static class RecorderInput
     /// <param name="key">The key, as <see cref="KeyEventArgs.Key"/> gives it.</param>
     /// <param name="systemKey">The key behind <see cref="Key.System"/>, which Alt combinations report.</param>
     /// <param name="modifiers">The modifiers held, from <see cref="Keyboard.Modifiers"/>.</param>
-    public static RecorderResult Interpret(Key key, Key systemKey, ModifierKeys modifiers)
+    /// <param name="secondKey">The recorder takes a mode's second key, which needs no modifier.</param>
+    public static RecorderResult Interpret(Key key, Key systemKey, ModifierKeys modifiers, bool secondKey = false)
     {
         if (key == Key.System) key = systemKey;
 
@@ -43,7 +44,7 @@ internal static class RecorderInput
         }
 
         var chord = new HotkeyChord(key, modifiers);
-        return HotkeyParser.Validate(chord) is { } error
+        return (secondKey ? HotkeyParser.ValidateSecondKey(chord) : HotkeyParser.Validate(chord)) is { } error
             ? new(RecorderAction.Error, chord, $"{chord}: {error}")
             : new(RecorderAction.Record, chord);
     }

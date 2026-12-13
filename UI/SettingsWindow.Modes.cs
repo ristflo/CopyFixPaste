@@ -103,6 +103,7 @@ internal partial class SettingsWindow
             SelectByTag(cmbModeLength, mode.ExpectedLength.ToString());
             SetRecorder(txtModeSelection, mode.SelectionShortcut);
             SetRecorder(txtModeClipboard, mode.ClipboardShortcut);
+            SetRecorder(txtModeSecondKey, mode.SecondKey);
             bool isDefault = mode.Id == _draft.Shortcuts.DefaultModeId;
             chkDefaultMode.IsChecked = isDefault;
             chkDefaultMode.IsEnabled = !isDefault;
@@ -282,6 +283,7 @@ internal partial class SettingsWindow
         copy.Name = UniqueModeName($"{mode.Name.Trim()} copy");
         copy.SelectionShortcut = ""; // shortcuts must stay unique
         copy.ClipboardShortcut = "";
+        copy.SecondKey = "";
         InsertMode(copy);
     }
 

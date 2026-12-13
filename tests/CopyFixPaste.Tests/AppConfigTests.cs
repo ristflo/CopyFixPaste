@@ -216,4 +216,51 @@ public class AppConfigTests
     {
         Assert.Equal(expected, CredentialMigration.Identify(key));
     }
+
+    [Fact]
+    public void Second_keys_are_off_by_default_and_filled_in_for_older_files()
+    {
+        Assert.Equal(1000, AppConfig.CreateDefault().Shortcuts.SecondKeyWaitMs);
+
+        // A file from 2.3 has no second keys. One set by hand keeps its key; the built-in mode then goes without.
+        var config = ConfigFormat.ToConfig(ConfigFormat.ParseObject("""
+            { "ConfigVersion": 3, "Modes": [
+              { "Id": "grammar", "Name": "Grammar only", "Prompt": "x" },
+              { "Id": "prompt", "Name": "Generate prompt", "Prompt": "x" },
+              { "Id": "m-1", "Name": "Mine", "Prompt": "x", "SecondKey": "g" },
+              { "Id": "m-2", "Name": "Other", "Prompt": "x" } ] }
+            """));
+
+        Assert.Equal(MainShortcutBehavior.DefaultMode, config.Shortcuts.MainShortcutBehavior);
+        Assert.Equal(["", "P", "G", ""], config.Modes.Select(m => m.SecondKey));
+    }
+
+    [Theory]
+    [InlineData("P", "'Generate prompt' has the same second key")]
+    [InlineData("Ctrl+Shift+Alt+V", "Rewrite clipboard uses the same keys")]
+    [InlineData("Esc", "Esc cancels")]
+    [InlineData("Ctrl", "no main key")]
+    public void Second_keys_are_checked_only_while_they_are_in_use(string key, string problem)
+    {
+        var config = AppConfig.CreateDefault();
+        config.Modes[0].SecondKey = key;
+        Assert.Empty(config.Validate());
+
+        config.Shortcuts.MainShortcutBehavior = MainShortcutBehavior.SecondKey;
+        Assert.Contains(config.Validate(), e => e.Contains(problem, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(99, false)]
+    [InlineData(100, true)]
+    [InlineData(10_000, true)]
+    [InlineData(10_001, false)]
+    public void The_wait_for_a_second_key_has_limits(int milliseconds, bool valid)
+    {
+        var config = AppConfig.CreateDefault();
+        config.Shortcuts.MainShortcutBehavior = MainShortcutBehavior.SecondKey;
+        config.Shortcuts.SecondKeyWaitMs = milliseconds;
+
+        Assert.Equal(valid, config.Validate().Count == 0);
+    }
 }

@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using CopyFixPaste.Configuration;
 using CopyFixPaste.Core;
 
@@ -222,6 +223,119 @@ public class OperationCoordinatorTests
         var s = settings ?? DefaultMode();
         var paster = new ResultPaster(env, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
         return (new OperationCoordinator(clipboard, capture, provider, ui, () => s, paster), clipboard, provider, ui, env);
+    }
+
+    private static readonly HotkeyChord Trigger = TestChords.Parse(ShortcutSettings.DefaultRewriteSelection);
+
+    private static (OperationCoordinator, FakeSecondKeys, FakeProvider, FakeUi, FakeEnvironment, FakeCapture) CreateWithSecondKey(
+        Func<int, CaptureFailure>? failure = null)
+    {
+        var config = DefaultMode();
+        config.Shortcuts.MainShortcutBehavior = MainShortcutBehavior.SecondKey;
+        config.Shortcuts.SecondKeyWaitMs = 700;
+        var clipboard = new FakeClipboard("OLD");
+        var provider = new FakeProvider();
+        var ui = new FakeUi();
+        var env = new FakeEnvironment();
+        var keys = new FakeSecondKeys();
+        int captures = 0;
+        var capture = new FakeCapture(() => failure?.Invoke(++captures) is { } f and not CaptureFailure.None
+            ? CaptureResult.Fail(f)
+            : new CaptureResult(CaptureFailure.None, "new", clipboard.Copy("new"), env.Foreground!.Window, "Code - Insiders"));
+        var paster = new ResultPaster(env, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
+        return (new OperationCoordinator(clipboard, capture, provider, ui, () => config, paster, secondKeys: keys), keys, provider, ui, env, capture);
+    }
+
+    [Fact]
+    public async Task The_text_is_copied_during_the_wait_and_sent_only_with_the_chosen_mode()
+    {
+        var (coordinator, keys, provider, _, env, capture) = CreateWithSecondKey();
+
+        var run = coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+        Assert.Equal(1, capture.Calls);
+        Assert.Empty(provider.Inputs);
+        Assert.Equal(0, provider.ContextQueries);
+        var wait = Assert.Single(keys.Waits);
+        Assert.Equal((Trigger, TimeSpan.FromMilliseconds(700)), (wait.Trigger, wait.Timeout));
+        Assert.Equal(DefaultModes.PromptId, wait.Keys[new HotkeyChord(Key.P, ModifierKeys.None)]);
+
+        keys.Answer.SetResult(new(SecondKeyOutcome.Mode, DefaultModes.PromptId));
+        await run;
+
+        Assert.Equal([DefaultModes.PromptPrompt], provider.Prompts);
+        Assert.Single(env.Pastes);
+    }
+
+    [Fact]
+    public async Task Without_a_second_key_the_default_mode_is_used()
+    {
+        var (coordinator, keys, provider, _, _, _) = CreateWithSecondKey();
+        keys.Answer.SetResult(new(SecondKeyOutcome.DefaultMode));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Clipboard, Trigger: Trigger));
+
+        Assert.Equal([DefaultModes.ImprovePrompt], provider.Prompts);
+    }
+
+    [Fact]
+    public async Task Esc_during_the_wait_sends_nothing()
+    {
+        var (coordinator, keys, provider, ui, _, _) = CreateWithSecondKey();
+        keys.Answer.SetResult(new(SecondKeyOutcome.Cancelled));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+
+        Assert.Empty(provider.Inputs);
+        Assert.Equal("Cancelled", Assert.Single(ui.Notifications).Message);
+        Assert.False(coordinator.IsBusy);
+    }
+
+    [Fact]
+    public async Task A_click_during_the_wait_leaves_the_result_on_the_clipboard()
+    {
+        var (coordinator, keys, _, ui, env, _) = CreateWithSecondKey();
+        keys.Answer.SetResult(new(SecondKeyOutcome.DefaultMode, UserClicked: true));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+
+        Assert.Empty(env.Pastes);
+        Assert.Equal(NotificationKind.ClipboardOnly, Assert.Single(ui.Notifications).Kind);
+    }
+
+    [Fact]
+    public async Task Modifiers_held_until_the_second_key_get_a_second_capture()
+    {
+        var (coordinator, keys, provider, _, _, capture) = CreateWithSecondKey(n => n == 1 ? CaptureFailure.KeysHeld : CaptureFailure.None);
+        keys.Answer.SetResult(new(SecondKeyOutcome.Mode, DefaultModes.GrammarId));
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+
+        Assert.Equal(2, capture.Calls);
+        Assert.Equal([DefaultModes.GrammarPrompt], provider.Prompts);
+    }
+
+    [Fact]
+    public async Task Only_a_main_shortcut_waits_for_a_second_key()
+    {
+        var (coordinator, keys, provider, _, _, _) = CreateWithSecondKey();
+
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, DefaultModes.GrammarId, Trigger));
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Clipboard)); // from the tray menu
+
+        Assert.Empty(keys.Waits);
+        Assert.Equal([DefaultModes.GrammarPrompt, DefaultModes.ImprovePrompt], provider.Prompts);
+    }
+
+    [Fact]
+    public async Task A_new_rewrite_ends_the_wait_of_the_previous_one()
+    {
+        var (coordinator, _, provider, _, _, _) = CreateWithSecondKey();
+
+        var first = coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
+        await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, DefaultModes.GrammarId, Trigger));
+        await first;
+
+        Assert.Equal([DefaultModes.GrammarPrompt], provider.Prompts);
     }
 
     [Fact]
@@ -715,6 +829,6 @@ public class OperationCoordinatorTests
         Assert.Equal("NEW", clipboard.Text);
         var notification = Assert.Single(ui.Notifications);
         Assert.Equal((NotificationTexts.ClipboardOnly, NotificationKind.ClipboardOnly), (notification.Message, notification.Kind));
-        Assert.Contains("Windows blocked the paste keystroke", notification.Detail, StringComparison.Ordinal);
+        Assert.Contains(OperatingSystem.IsWindows() ? "Windows blocked the paste keystroke" : "the app didn't take it", notification.Detail, StringComparison.Ordinal);
     }
 }

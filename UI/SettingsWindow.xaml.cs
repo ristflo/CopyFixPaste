@@ -133,6 +133,8 @@ internal partial class SettingsWindow : Window
             SetRecorder(txtClipboardHotkey, c.Shortcuts.RewriteClipboard);
             rdoAskWithPopup.IsChecked = c.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.Popup;
             rdoUseDefaultMode.IsChecked = c.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.DefaultMode;
+            rdoWaitForKey.IsChecked = c.Shortcuts.MainShortcutBehavior == MainShortcutBehavior.SecondKey;
+            txtSecondKeyWait.Text = c.Shortcuts.SecondKeyWaitMs.ToString(CultureInfo.CurrentCulture);
             chkWarnConflicts.IsChecked = c.Shortcuts.WarnAboutConflicts;
 
             SelectByTag(cmbProvider, c.Providers.Default);
@@ -190,6 +192,9 @@ internal partial class SettingsWindow : Window
         c.Providers.ClaudeCli.Model = cmbCliModel.Text.Trim();
         c.Providers.AntigravityCli.Path = txtAgyPath.Text.Trim();
         c.Providers.AntigravityCli.Model = txtAgyModel.Text.Trim();
+
+        if (int.TryParse(txtSecondKeyWait.Text.Trim(), NumberStyles.Integer, CultureInfo.CurrentCulture, out int wait)) c.Shortcuts.SecondKeyWaitMs = wait;
+        else if (WaitsForSecondKey) problems.Add(ShortcutSettings.SecondKeyWaitError); // otherwise the field is hidden
 
         c.Capture.CopyKeystroke = SelectedTag(cmbCopyKeystroke) ?? "";
         c.Capture.NoKeystrokeApps = txtNoCopyApps.Text

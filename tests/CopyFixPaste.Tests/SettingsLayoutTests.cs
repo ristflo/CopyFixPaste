@@ -57,8 +57,34 @@ public sealed class SettingsLayoutTests
         Assert.True(row.LabelOnTop);
         Assert.True(Fits(w.rdoAskWithPopup), "\"Ask with the popup\" is cut");
         Assert.True(Fits(w.rdoUseDefaultMode));
+        Assert.True(Fits(w.rdoWaitForKey));
         Assert.Null(LayoutInformation.GetLayoutClip(TopBadge(row)));
         Assert.True(Fits(TopBadge(row)));
+    });
+
+    [Fact]
+    public void The_second_key_leaves_room_for_the_prompt_and_the_overview() => UiThread.Run(() =>
+    {
+        using var h = new SettingsHarness(config =>
+        {
+            config.ChangeNotices = [new("Modes[*].SelectionShortcut", "The level shortcuts were cleared.", SettingsHarness.Now)];
+            config.Shortcuts.MainShortcutBehavior = MainShortcutBehavior.SecondKey;
+            config.Modes[0].SelectionShortcut = "Ctrl+Alt+W";
+            config.Modes[0].SecondKey = "Ctrl+Shift+Alt+W";
+        });
+        var w = h.Window;
+        w.lstModes.SelectedIndex = 0;
+        LayOut(w, w.tabModes);
+
+        Assert.True(w.txtModePrompt.ActualHeight >= 56, $"the prompt is {w.txtModePrompt.ActualHeight} DIP high");
+        Assert.True(Bottom(w.txtModePrompt, w) <= Top(w.cmbModeProvider, w), "the prompt overlaps the provider field");
+        Assert.True(Bottom(w.txtModeSecondKey, w) <= Bottom(w.modeEditor, w), "the second key is cut");
+
+        LayOut(w, w.tabShortcuts);
+        Assert.True(Fits(w.txtSecondKeyWait));
+        Assert.True(w.lstOverview.IsArrangeValid);
+        var viewport = (FrameworkElement)VisualTreeHelper.GetParent(w.lstOverview);
+        Assert.True(viewport.ActualHeight >= 40, $"the overview is {viewport.ActualHeight} DIP high");
     });
 
     /// <summary>Lays the window's content out at the given client size with <paramref name="tab"/> showing.</summary>

@@ -90,6 +90,31 @@ internal sealed class AppConfig
         }
     }
 
+    /// <summary>The second keys that are set and valid, with their modes' IDs. The first mode keeps a key used twice.</summary>
+    public Dictionary<HotkeyChord, string> SecondKeys()
+    {
+        var keys = new Dictionary<HotkeyChord, string>();
+        foreach (var mode in Modes)
+        {
+            if (HotkeyParser.TryParseSecondKey(mode.SecondKey, out var chord, out _)) keys.TryAdd(chord, mode.Id);
+        }
+        return keys;
+    }
+
+    /// <summary>Why the mode's second key can't be saved, or null.</summary>
+    public string? SecondKeyProblem(Mode mode)
+    {
+        if (string.IsNullOrWhiteSpace(mode.SecondKey)) return null;
+        if (!HotkeyParser.TryParseSecondKey(mode.SecondKey, out var chord, out var error)) return error;
+        foreach (var main in AllShortcuts().Where(s => s.ModeId is null))
+        {
+            if (HotkeyParser.TryParse(main.Value, out var other, out _) && other == chord)
+                return $"{HotkeyNames.Label(main.Name)} uses the same keys.";
+        }
+        var twin = Modes.FirstOrDefault(m => m != mode && HotkeyParser.TryParseSecondKey(m.SecondKey, out var other, out _) && other == chord);
+        return twin is null ? null : $"The mode '{twin.Name.Trim()}' has the same second key.";
+    }
+
     /// <summary>The providers a rewrite can reach: the default one and every one a mode names.</summary>
     public IEnumerable<string> ProvidersInUse() =>
         Modes.Select(Resolve).Select(setup => setup.Provider).Append(Providers.Default).Distinct();
@@ -151,6 +176,15 @@ internal sealed class AppConfig
                 errors.Add($"{label} and {other} use the same shortcut ({chord}).");
             else
                 seen[chord] = label;
+        }
+
+        // Only while they are in use: otherwise Settings doesn't show them.
+        if (Shortcuts.MainShortcutBehavior != MainShortcutBehavior.SecondKey) return;
+        if (Shortcuts.SecondKeyWaitMs is < ShortcutSettings.MinSecondKeyWaitMs or > ShortcutSettings.MaxSecondKeyWaitMs)
+            errors.Add(ShortcutSettings.SecondKeyWaitError);
+        foreach (var mode in Modes)
+        {
+            if (SecondKeyProblem(mode) is { } problem) errors.Add($"Second key of '{mode.Name.Trim()}' ({mode.SecondKey}): {problem}");
         }
     }
 
@@ -219,6 +253,7 @@ internal sealed class AppConfig
             mode.Model = mode.Model?.Trim() ?? "";
             mode.SelectionShortcut = HotkeyParser.Normalize(mode.SelectionShortcut);
             mode.ClipboardShortcut = HotkeyParser.Normalize(mode.ClipboardShortcut);
+            mode.SecondKey = HotkeyParser.NormalizeSecondKey(mode.SecondKey);
             if (string.IsNullOrWhiteSpace(mode.Id) || !ids.Add(mode.Id))
             {
                 mode.Id = Mode.NewId();

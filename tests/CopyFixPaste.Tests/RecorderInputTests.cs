@@ -59,4 +59,16 @@ public sealed class RecorderInputTests
         Assert.Equal(RecorderAction.Error, result.Action);
         Assert.StartsWith("Shift+A: ", result.Error, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(ModifierKeys.None, "P")]
+    [InlineData(ModifierKeys.Shift, "Shift+P")]
+    [InlineData(ModifierKeys.Control, "Ctrl+P")]
+    public void A_second_key_needs_no_modifier(ModifierKeys modifiers, string expected)
+    {
+        var result = RecorderInput.Interpret(Key.P, Key.None, modifiers, secondKey: true);
+
+        Assert.Equal(RecorderAction.Record, result.Action);
+        Assert.Equal(expected, result.Chord.ToString());
+    }
 }
