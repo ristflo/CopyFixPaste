@@ -353,7 +353,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     private HotkeyChord? MaskAltOrWin(string name)
     {
         var chord = _hotkeys.Active.FirstOrDefault(b => b.Name == name)?.Chord;
-        if (chord is { } c && (c.Modifiers & (ShortcutModifiers.Alt | ShortcutModifiers.Windows)) != 0)
+        if (chord is { } c && (c.Modifiers & (System.Windows.Input.ModifierKeys.Alt | System.Windows.Input.ModifierKeys.Windows)) != 0)
         {
             try { _input.SendMaskKey(); }
             catch (Exception ex) { Diagnostics.Error("mask-key", ex); }

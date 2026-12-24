@@ -42,7 +42,8 @@ internal sealed class FakeProbe(params string[] inUse) : IHotkeyProbe
         return _inUse.Contains(chord);
     }
 
-    public static HotkeyChord Chord(string text) => TestChords.Parse(text);
+    public static HotkeyChord Chord(string text) =>
+        HotkeyParser.TryParse(text, out var chord, out var error) ? chord : throw new ArgumentException(error);
 }
 
 /// <summary>A Settings window on a temp config, a test registry and in-memory shortcuts. Build it on the UI thread.</summary>
