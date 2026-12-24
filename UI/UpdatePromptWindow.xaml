@@ -17,7 +17,7 @@
     <StackPanel Margin="18,14,18,16">
         <DockPanel>
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE896;" FontSize="22"
-                       Foreground="{StaticResource Accent}" VerticalAlignment="Top" Margin="0,2,12,0"/>
+                       Foreground="{DynamicResource Accent}" VerticalAlignment="Top" Margin="0,2,12,0"/>
             <StackPanel>
                 <TextBlock x:Name="HeadingText" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
                 <TextBlock x:Name="DetailText" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,4,0,0"/>

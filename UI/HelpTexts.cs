@@ -125,10 +125,9 @@ internal static class HelpTexts
         // App
         ["App.StartWithWindows"] = "A Windows setting, listed in Windows Settings > Apps > Startup. After moving CopyFixPaste.exe, turn it on again.",
         ["Interface.HoverHelp"] = "Shows these explanations when you point at a setting. Warnings are shown either way.",
-        ["Interface.ShowNotifications"] = "A short green notification at the bottom right says when a rewrite is done, and a grey one when it " +
-                                          "was cancelled or changed nothing. Two are shown either way: yellow \"New text on clipboard\" when " +
-                                          "the result couldn't replace your text, and red \"Error\" when something went wrong. Point at the " +
-                                          "tray icon to see why.",
+        ["Interface.ShowNotifications"] = "A short green notification at the bottom right says when a rewrite is done, a grey one when it was " +
+                                          "cancelled or changed nothing. Shown either way: yellow when the result is only on the clipboard, " +
+                                          "and red when something went wrong. Point at the tray icon to see why.",
         ["Interface.WorkingIndicator"] = "What shows at the pointer while a rewrite runs: a spinner, or a progress bar that fills " +
                                          "according to how long rewrites usually take.",
         ["Updates.CheckAutomatically"] = "Asks GitHub once a day whether a new version exists, and offers it: install it, skip this version, or be " +

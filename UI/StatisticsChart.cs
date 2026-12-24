@@ -24,18 +24,6 @@ internal sealed class StatisticsChart : FrameworkElement
     private const double MaxBarWidth = 24, MinGap = 2, Corner = 4;
     private const double TopPad = 8, AxisGap = 8, LabelHeight = 18, FontSize = 11;
 
-    // These colours mirror Accent, AccentPressed, the hover fill, Text, SubtleText, the card and the borders in
-    // Theme.xaml: OnRender draws without resource lookups. Change both together.
-    private static readonly Brush Bar = Frozen(Color.FromRgb(0x00, 0x78, 0xD4));
-    private static readonly Brush BarHover = Frozen(Color.FromRgb(0x00, 0x5A, 0x9E));
-    private static readonly Brush SlotHover = Frozen(Color.FromRgb(0xF0, 0xF0, 0xF0));
-    private static readonly Brush TextBrush = Frozen(Color.FromRgb(0x1B, 0x1B, 0x1B));
-    private static readonly Brush SubtleText = Frozen(Color.FromRgb(0x61, 0x61, 0x61));
-    private static readonly Brush CardFill = Frozen(Colors.White);
-    private static readonly Brush GridBrush = Frozen(Color.FromRgb(0xE7, 0xE7, 0xE7));
-    private static readonly Brush BaselineBrush = Frozen(Color.FromRgb(0xC2, 0xC2, 0xC2));
-    private static readonly Brush CardBorderBrush = Frozen(Color.FromRgb(0xD1, 0xD1, 0xD1));
-
     private static readonly double[] StepMultiples = [1, 2, 5, 10];
 
     private IReadOnlyList<ChartBar> _bars = [];
@@ -162,16 +150,17 @@ internal sealed class StatisticsChart : FrameworkElement
         double width = ActualWidth, height = ActualHeight;
         if (width <= 0 || height <= 0) return;
         double pixel = 1 / VisualTreeHelper.GetDpi(this).DpiScaleX;
+        Brush barFill = Colour("Accent"), barHover = Colour("ChartBarHover"), subtle = Colour("SubtleText");
         // Hairlines one device pixel wide at every scale.
-        var grid = FrozenPen(GridBrush, pixel);
-        var baseline = FrozenPen(BaselineBrush, pixel);
+        var grid = FrozenPen(Colour("ChartGrid"), pixel);
+        var baseline = FrozenPen(Colour("ChartBaseline"), pixel);
 
         double max = _bars.Count == 0 ? 0 : _bars.Max(b => b.Value);
         var (top, step) = NiceScale(max);
 
         // The value axis: tick labels on the left, as wide as the widest one.
         var ticks = new List<(double Value, FormattedText Text)>();
-        for (double v = 0; v <= top + step / 2; v += step) ticks.Add((v, Text(Tick(v), SubtleText)));
+        for (double v = 0; v <= top + step / 2; v += step) ticks.Add((v, Text(Tick(v), subtle)));
         double gutter = ticks.Max(t => t.Text.Width) + AxisGap;
 
         _plot = new Rect(gutter, TopPad, Math.Max(0, width - gutter - 2), Math.Max(0, height - TopPad - LabelHeight));
@@ -186,7 +175,7 @@ internal sealed class StatisticsChart : FrameworkElement
         }
 
         if (_hover >= 0 && _hover < _bars.Count)
-            dc.DrawRectangle(SlotHover, null, new Rect(_plot.Left + _hover * _slot, _plot.Top, _slot, _plot.Height));
+            dc.DrawRectangle(Colour("ChartSlotHover"), null, new Rect(_plot.Left + _hover * _slot, _plot.Top, _slot, _plot.Height));
 
         double barWidth = Math.Max(1, Math.Min(MaxBarWidth, _slot - MinGap));
         double BarLeft(int i) => _plot.Left + i * _slot + (_slot - barWidth) / 2;
@@ -195,7 +184,7 @@ internal sealed class StatisticsChart : FrameworkElement
             var bar = _bars[i];
             if (bar.Value <= 0) continue;
             double barTop = Math.Min(Y(bar.Value), _plot.Bottom - pixel); // a tiny value still shows a sliver
-            dc.DrawGeometry(i == _hover ? BarHover : Bar, null, Column(BarLeft(i), barTop, barWidth, Snap(_plot.Bottom, pixel) - pixel / 2));
+            dc.DrawGeometry(i == _hover ? barHover : barFill, null, Column(BarLeft(i), barTop, barWidth, Snap(_plot.Bottom, pixel) - pixel / 2));
         }
 
         // Axis labels from the newest backwards, so the newest always has one; a label that would touch the one to
@@ -204,7 +193,7 @@ internal sealed class StatisticsChart : FrameworkElement
         for (int i = _bars.Count - 1; i >= 0; i--)
         {
             if (_bars[i].Label is not { } text) continue;
-            var label = Text(text, SubtleText);
+            var label = Text(text, subtle);
             double left = Math.Clamp(BarLeft(i) + barWidth / 2 - label.Width / 2, 0, Math.Max(0, width - label.Width));
             if (left + label.Width + 6 > labelLeft) continue;
             dc.DrawText(label, new Point(left, _plot.Bottom + 3));
@@ -213,26 +202,26 @@ internal sealed class StatisticsChart : FrameworkElement
 
         if (max <= 0 && _emptyText.Length > 0)
         {
-            var empty = Text(_emptyText, SubtleText);
+            var empty = Text(_emptyText, subtle);
             empty.MaxTextWidth = Math.Max(1, _plot.Width - 16);
             empty.TextAlignment = TextAlignment.Center;
             dc.DrawText(empty, new Point(_plot.Left + 8, _plot.Top + (_plot.Height - empty.Height) / 2));
         }
 
-        if (_hover >= 0 && _hover < _bars.Count) DrawCard(dc, _bars[_hover], Y(_bars[_hover].Value), FrozenPen(CardBorderBrush, pixel));
+        if (_hover >= 0 && _hover < _bars.Count) DrawCard(dc, _bars[_hover], Y(_bars[_hover].Value), FrozenPen(Colour("ControlBorder"), pixel));
     }
 
     /// <summary>The hover card above the column, kept inside the chart.</summary>
     private void DrawCard(DrawingContext dc, ChartBar bar, double barTop, Pen border)
     {
-        var text = Text(bar.Details, TextBrush);
+        var text = Text(bar.Details, Colour("Text"));
         text.SetFontWeight(FontWeights.SemiBold, 0, bar.Details.IndexOf(Environment.NewLine, StringComparison.Ordinal) is int n and >= 0 ? n : bar.Details.Length);
         const double padX = 8, padY = 6;
         double w = text.Width + 2 * padX, h = text.Height + 2 * padY;
         double centre = _plot.Left + (_hover + 0.5) * _slot;
         double x = Math.Clamp(centre - w / 2, 0, Math.Max(0, ActualWidth - w));
         double y = Math.Clamp(Math.Min(barTop, _plot.Bottom) - h - 6, 0, Math.Max(0, ActualHeight - h));
-        dc.DrawRoundedRectangle(CardFill, border, new Rect(x + 0.5, y + 0.5, w, h), Corner, Corner);
+        dc.DrawRoundedRectangle(Colour("Surface"), border, new Rect(x + 0.5, y + 0.5, w, h), Corner, Corner);
         dc.DrawText(text, new Point(x + padX + 0.5, y + padY + 0.5));
     }
 
@@ -277,12 +266,8 @@ internal sealed class StatisticsChart : FrameworkElement
         new Typeface(TextElement.GetFontFamily(this), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), FontSize, brush,
         VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
-    private static SolidColorBrush Frozen(Color color)
-    {
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
+    /// <summary>A colour of the window's palette. Without a window, as in a test, the system's text colour stands in.</summary>
+    private Brush Colour(string key) => TryFindResource(key) as Brush ?? SystemColors.WindowTextBrush;
 
     private static Pen FrozenPen(Brush brush, double thickness)
     {

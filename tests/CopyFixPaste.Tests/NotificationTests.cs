@@ -55,7 +55,7 @@ public sealed class NotificationTests
     });
 
     /// <summary>The WCAG contrast ratio of two colours, the background taken as opaque.</summary>
-    private static double Contrast(Color a, Color b)
+    internal static double Contrast(Color a, Color b)
     {
         double la = Luminance(a), lb = Luminance(b);
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);

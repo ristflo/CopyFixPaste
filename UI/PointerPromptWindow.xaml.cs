@@ -20,13 +20,14 @@ internal partial class PointerPromptWindow : Window
     private bool _closed;
 
     /// <param name="buttons">The answers; the result is the index of the one clicked.</param>
-    /// <param name="defaultButton">The answer for Enter in an activating prompt, or -1.</param>
+    /// <param name="defaultButton">The answer for Enter in an activating prompt, shown in the accent colour, or -1.</param>
     /// <param name="timeout">How long the prompt waits for an answer; null waits until it is answered.</param>
     /// <param name="activate">Whether the prompt takes the keyboard focus.</param>
     public PointerPromptWindow(string message, IReadOnlyList<string> buttons, int defaultButton = -1, TimeSpan? timeout = null,
         bool activate = false)
     {
         InitializeComponent();
+        Appearance.Follow(this, alwaysDark: true);
         _activate = activate;
         ShowActivated = activate;
         MessageText.Text = message;
@@ -38,11 +39,11 @@ internal partial class PointerPromptWindow : Window
             {
                 Content = buttons[i],
                 MinWidth = 80,
-                Padding = new Thickness(10, 3, 10, 3),
                 Margin = new Thickness(6, 0, 0, 0),
                 IsDefault = activate && i == defaultButton,
                 Focusable = activate,
             };
+            if (button.IsDefault) button.SetResourceReference(StyleProperty, "AccentButton");
             button.Click += (_, _) => Finish(index);
             Buttons.Children.Add(button);
         }

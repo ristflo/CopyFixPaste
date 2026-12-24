@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using CopyFixPaste.Configuration;
 using CopyFixPaste.Services;
 using CopyFixPaste.Services.Llm;
@@ -260,7 +259,7 @@ internal partial class SettingsWindow
 
     private void ShowCheckResult(string brushKey, string message)
     {
-        txtCheckResult.Foreground = (Brush)FindResource(brushKey);
+        txtCheckResult.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
         txtCheckResult.Text = message;
         txtCheckResult.ToolTip = message;
     }

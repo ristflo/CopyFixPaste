@@ -11,9 +11,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'CopyFixPaste.csproj'
 $rid = 'win-x64'
 
-[xml]$csproj = Get-Content $project
-$version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
-if (-not $version) { throw 'No <Version> in CopyFixPaste.csproj.' }
+[xml]$props = Get-Content (Join-Path $root 'Directory.Build.props')
+$version = ($props.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+if (-not $version) { throw 'No <Version> in Directory.Build.props.' }
 # The zip is named like the updater expects it (AppVersions.Display): major.minor, plus the build and revision parts
 # only when they are not 0, so <Version>2.1.0</Version> gives CopyFixPaste-2.1-... and 2.1.3 gives CopyFixPaste-2.1.3-...
 $parsed = $null

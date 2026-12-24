@@ -63,7 +63,7 @@ The two main shortcuts use the default mode (Improve text unless you change it),
 
 With **Wait for a second key** (off by default), a main shortcut waits briefly for the key of a mode: Ctrl+Shift+Alt+F and then P rewrites the selection with Generate prompt. The text is copied during the wait, but nothing is sent until the mode is known. The default mode is used when no second key comes within the **Longest wait** (500 ms; 100 to 10,000), or at once when you press the shortcut again. Esc cancels. The second keys are G (Grammar only), I (Improve text), R (Professional rewrite) and P (Generate prompt); change them, or add one to your own modes, on the Modes page. They can include Ctrl, Alt, Shift and Win. You may keep holding the shortcut's own Ctrl, Shift and Alt while you press the second key. During the wait, the working indicator stands still at the pointer, keys don't reach the app in front, and keys that belong to no mode are ignored. Rewrites from the tray menu don't wait.
 
-A spinner follows the pointer while the provider works, and a short notification at the bottom right reports the outcome: green **Rewritten** (or **Result copied**) when it is done, yellow **New text on clipboard** when the result couldn't replace your text, and red **Error** when something went wrong, such as a timeout or a text too long for the model. Point at the tray icon to see why for the last yellow or red one. **Show a notification when a rewrite is done** in Settings > App turns off the green and grey ones; yellow and red are always shown. Instead of the spinner, Settings > App offers a progress bar below the pointer. It fills towards the time that rewrites of similar length with the same provider, model and thinking level took before. Until there are enough of them, it uses a typical time for the provider. If opening the connection to the provider takes longer than half a second, because the network is slow or has problems, the spinner and the progress bar turn yellow, and the bar stands still until the connection is made. (The Claude and Antigravity CLIs connect by themselves, so their waits are not shown.) Starting a new rewrite cancels the one that is running.
+A spinner follows the pointer while the provider works, and a short notification at the bottom right reports the outcome: green **Rewritten** (or **Result copied**) when it is done, yellow **New text on clipboard** when the result couldn't replace your text, and red when something went wrong: **Rewrite failed** (a timeout, for example), **No text to rewrite**, **Text too long**, **Result not copied** or **Result not pasted**. Point at the tray icon to see why for the last yellow or red one. **Show a notification when a rewrite is done** in Settings > App turns off the green and grey ones; yellow and red are always shown. Instead of the spinner, Settings > App offers a progress bar below the pointer. It fills towards the time that rewrites of similar length with the same provider, model and thinking level took before. Until there are enough of them, it uses a typical time for the provider. If opening the connection to the provider takes longer than half a second, because the network is slow or has problems, the spinner and the progress bar turn yellow, and the bar stands still until the connection is made. (The Claude and Antigravity CLIs connect by themselves, so their waits are not shown.) Starting a new rewrite cancels the one that is running.
 
 The tray menu has **Rewrite clipboard**, **Rewrite clipboard with** (a mode), **Copy last result**, **Cancel rewrite**, **Settings** and **Exit**. Click the icon to open Settings; right-click it for the menu. **Copy last result** puts the most recent result back on the clipboard; use it when a result was not copied or you have copied something else since.
 
@@ -86,6 +86,8 @@ Pointing at a setting shows what it does; **Show help when pointing at a setting
 **Conflict warnings**: a shortcut that another shortcut of CopyFixPaste already uses can't be saved. With **Warn about shortcut conflicts** on (the default), Settings and the start-up notification also name keys that Windows or common apps use (such as Win+V or VS Code's Ctrl+Shift+P), warn that Ctrl+Alt is AltGr on many keyboard layouts; Settings also says when another app holds the keys right now.
 
 **Windows clipboard**: the two Windows settings, clipboard history (Win+V) and syncing across devices, are the same ones as in Windows Settings > System > Clipboard; CopyFixPaste writes them only when you change them and save. When your organisation's policy turns a feature off, its switch is disabled. If Win+V doesn't show the history at once after turning it on, sign out and in again.
+
+**Colours**: the windows follow the app mode chosen in Windows Settings > Personalization > Colors, light or dark, and a contrast theme from Accessibility > Contrast themes, also while they are open. The popup and the questions at the pointer are dark in both app modes.
 
 ## When the result is pasted
 
@@ -158,28 +160,57 @@ API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` an
 | "No model is running" | Start a model on the local server. CopyFixPaste does not load one. |
 | A text is "too long" for an Ollama model that should fit it | CopyFixPaste uses the context Ollama loaded the model with: `context_length` in `/api/ps`, else the model's `num_ctx`, else Ollama's default of 4,096 tokens. An older Ollama started with a larger `OLLAMA_CONTEXT_LENGTH` reports neither, so the check assumes 4,096. Update Ollama, or set `num_ctx` in the model's Modelfile. |
 | "The app copied nothing" | Select text first. If the window runs as administrator or is a terminal, copy the text and use Rewrite clipboard. |
-| The result was not pasted, or a red **Error** appeared | Point at the tray icon: its tooltip gives the reason. A result is on the clipboard, or under **Copy last result**. |
+| The result was not pasted, or a red notification appeared | Point at the tray icon: its tooltip gives the reason. A result is on the clipboard, or under **Copy last result**. |
 | An update failed | The App page says why. Nothing was changed; download the new version from the release page, quit CopyFixPaste and replace the exe. |
 | CopyFixPaste doesn't start after an update | The update keeps the previous exe as `CopyFixPaste.exe.old` until the new one has started. End any `CopyFixPaste.exe` in Task Manager, rename `CopyFixPaste.exe` to something else and `CopyFixPaste.exe.old` back to `CopyFixPaste.exe`, and start it. |
 | Starting CopyFixPaste does nothing | It is already running: the second start opens its Settings. Version 1.1, if it still runs, holds the same lock; quit it from its tray menu first. |
 | Anything else | Read the log. Each rewrite writes its stages and the type of any error. |
 
+## Linux (preview)
+
+A first version for Linux does the rewrite itself but has no windows yet: no Settings, no popup and no tray icon. It is tested on Ubuntu 26.04 with GNOME 50 on Wayland. There is no package; build it with the .NET 10 SDK and run it in a terminal on the desktop:
+
+```bash
+dotnet build Linux -c Release
+Linux/bin/Release/net10.0/copyfixpaste
+```
+
+1. The first start opens two dialogs of the desktop. In "Remote Desktop", turn on **Allow Remote Interaction** and **Allow Clipboard Access**, keep **Remember This Selection** on and choose **Share**. CopyFixPaste needs this to press Ctrl+C and Ctrl+V in other apps; nothing is shared with other computers. In the second dialog, add the shortcuts. Later starts ask nothing.
+2. When the terminal says "Ready", select text in an app and press the shortcut. Ctrl+C in the terminal ends CopyFixPaste.
+
+The settings are in `~/.local/share/CopyFixPaste/CopyFixPaste.settings.jsonc`, in the same format as on Windows, so you can copy the file from there. Change it in a text editor and start CopyFixPaste again. API keys are kept in the desktop's password store: `copyfixpaste --set-key claude` or `--set-key gemini` saves one, `--delete-key` deletes it. `--forget-permission` makes the next start ask for the permission again.
+
+Messages and questions appear as notifications. GNOME shows their buttons (**Cancel**, **Copy last result**) when the pointer is on them. With the popup turned on in the settings, a notification offers the default mode and two more.
+
+Wayland keeps apps apart, so some protections of the Windows version are missing:
+
+- CopyFixPaste can't see which app is in front. In a terminal, the copy keystroke Ctrl+C stops the running program. Set `"CopyKeystroke": "Ctrl+Insert"` if you often have a terminal in front.
+- It can't see whether you clicked or typed while waiting, and pastes into the app that is then in front. Wait for the result before you go on, or set `"PasteResult": false` to get it on the clipboard only.
+- The result stays on the clipboard only while CopyFixPaste runs.
+- **Wait for a second key** has no effect: the main shortcuts use the default mode at once.
+- Shortcuts with keys that differ between keyboard layouts, such as `Oem3`, don't work.
+
 ## Development
 
 | Folder | Contents |
 | --- | --- |
-| `Core` | The rewrite itself, free of Windows calls: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format, response parsers, word counts and the completion estimate. |
-| `Services` | Windows and network: clipboard, input, global shortcuts, Credential Manager, the log, the providers in `Services\Llm`, the statistics file in `Services\Statistics`, the update check, download and exe swap in `Services\Updates`, and install, uninstall and delete in `Services\Installation`. |
-| `Configuration` | The config model (`AppConfig` and its sections), finding, loading, saving and migrating the config file, and change notices. |
-| `UI` | The Settings window (split by page into `SettingsWindow.*.cs`, styled by `Theme.xaml`, with hover texts in `HelpTexts.cs`), the mode popup, the prompts at the pointer, the confirmation dialog, the update question, the notification, the two working indicators, the statistics chart and the tray icon. |
+| `Shared` | The library `CopyFixPaste.Shared`: everything that needs no Windows. It builds and passes its tests on Linux too, for the Linux app. The next five rows describe it. |
+| `Shared\Core` | The rewrite itself: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format, response parsers, word counts and the completion estimate. |
+| `Shared\Configuration` | The config model (`AppConfig` and its sections), finding, loading, saving and migrating the config file, and change notices. |
+| `Shared\Services\Llm` | The providers. |
+| `Shared\Services\Statistics` | The statistics file. |
+| `Shared\Services\Updates` | The update check, download and exe swap. |
+| `Linux` | The Linux app `copyfixpaste`. `Linux\Desktop` reaches the desktop through D-Bus: the XDG desktop portal for shortcuts, keystrokes and the clipboard, notifications, and the Secret Service for API keys. It compiles on Windows too. |
+| `Services` | Windows: clipboard, input, global shortcuts, Credential Manager, and install, uninstall and delete in `Services\Installation`. |
+| `UI` | The Settings window (split by page into `SettingsWindow.*.cs`, styled by `Theme.xaml` with the colours of `Palette.*.xaml`, which `Appearance.cs` picks, and with hover texts in `HelpTexts.cs`), the mode popup, the prompts at the pointer, the confirmation dialog, the update question, the notification, the two working indicators, the statistics chart and the tray icon. |
 | `Assets` | The icons as SVG, and the tray icons made from them. `copy-check.svg` is the tray icon; `app-icon.svg` and, for small sizes, `app-icon-small.svg` are the program icon, `app.ico`. Run `tools\make-icons.ps1` after changing an SVG, and again with `-DocsFolder docs\icons` for the copies in `docs\icons`. |
-| `tests` | xunit tests for all of the above. |
+| `tests` | xunit tests: `CopyFixPaste.Shared.Tests` for the shared library, on Windows and Linux (`dotnet test tests/CopyFixPaste.Shared.Tests`), `CopyFixPaste.Linux.Tests` for the parts of the Linux app that need no desktop, and `CopyFixPaste.Tests` for the Windows app. `tests/linux-desktop/run.sh`, on Linux only, tests the Linux app end to end in an invisible GNOME session of its own, with a real text editor and a stand-in for the AI model. |
 
 `OperationCoordinator` runs one rewrite: capture (with the wait for a second key, `SecondKeyListener`, next to it), confirmation and mode choice, the check that the text fits the model, provider call, the check of the result's length, clipboard commit and paste-back. It reaches the clipboard, keyboard input, the provider and the windows only through interfaces (`IClipboardGateway`, `IInputEnvironment`, `ITextProvider`, `IOperationUi`) and takes time from a `TimeProvider`, so the tests replace Windows with fakes and run without waiting. Provider tests use stub HTTP servers and a stub `claude.cmd`.
 
 The mode's prompt is sent as the system prompt and the text as the user message, wrapped in `<text>` tags, so that text which reads like a question or an instruction is rewritten and not answered.
 
-The version is major.minor and set in `CopyFixPaste.csproj`. Raise the minor number for new features and the major one for changes that break settings or habits. A release is tagged `v<version>` and carries the portable zip and its `.sha256` file; the updater compares the tag with the running version, including a build part such as 2.0.1. The zip is named with major.minor, plus the build part only when it is not 0. Attach the `.sha256` file before the zip, and check that a zip already attached to the release has the same SHA-256 as the local one (GitHub shows it as the asset's digest); if not, replace both files.
+The version is major.minor and set in `Directory.Build.props`, for all projects; `app.manifest` repeats it. Raise the minor number for new features and the major one for changes that break settings or habits. A release is tagged `v<version>` and carries the portable zip and its `.sha256` file; the updater compares the tag with the running version, including a build part such as 2.0.1. The zip is named with major.minor, plus the build part only when it is not 0. Attach the `.sha256` file before the zip, and check that a zip already attached to the release has the same SHA-256 as the local one (GitHub shows it as the asset's digest); if not, replace both files.
 
 Command-line arguments, used by the app itself: `--uninstall` (the uninstall entry in Windows), `--after-update <old version>` and `--wait-pid <pid>` (the updater and the installer start the new copy with these; it waits up to 15 seconds for the old process to exit and up to 30 seconds for its single-instance lock), and `--settings` (open Settings after start; a second instance passes it to the running one). A build of the source tree (a `CopyFixPaste.csproj` in the exe's folder or up to five folders above it) never installs, uninstalls, deletes or updates itself. Install and removal work only with the files `AppFiles` names; their tests run in temporary folders with a test registry key, and the cleanup script is tested as text, never run.
 

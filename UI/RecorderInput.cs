@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using CopyFixPaste.Core;
+using CopyFixPaste.Services;
 
 namespace CopyFixPaste;
 
@@ -43,7 +44,10 @@ internal static class RecorderInput
             return new(RecorderAction.Wait);
         }
 
-        var chord = new HotkeyChord(key, modifiers);
+        var shortcutKey = WpfKeys.ToShortcut(key);
+        if (shortcutKey == ShortcutKey.None) return new(RecorderAction.Error, Error: $"'{key}' can't be used in a shortcut.");
+
+        var chord = new HotkeyChord(shortcutKey, WpfKeys.ToShortcut(modifiers));
         return (secondKey ? HotkeyParser.ValidateSecondKey(chord) : HotkeyParser.Validate(chord)) is { } error
             ? new(RecorderAction.Error, chord, $"{chord}: {error}")
             : new(RecorderAction.Record, chord);

@@ -3,7 +3,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Threading;
 using CopyFixPaste.Core;
 using CopyFixPaste.Services;
@@ -17,7 +16,6 @@ namespace CopyFixPaste;
 internal partial class PromptSelectionWindow : Window
 {
     private const int PreviewChars = 300;
-    private static readonly Brush DetailBrush = new SolidColorBrush(Color.FromRgb(0x55, 0x55, 0x55));
 
     private readonly IReadOnlyList<ModeChoice> _modes;
     private readonly List<ModeAccessKey> _keys;
@@ -36,6 +34,7 @@ internal partial class PromptSelectionWindow : Window
     public PromptSelectionWindow(SendPreview preview, IReadOnlyList<ModeChoice> modes)
     {
         InitializeComponent();
+        Appearance.Follow(this, alwaysDark: true);
         _modes = modes;
         _keys = ModeAccessKeys.Assign([.. modes.Select(m => m.Name)]);
 
@@ -81,7 +80,12 @@ internal partial class PromptSelectionWindow : Window
     private static StackPanel ButtonContent(ModeChoice mode, ModeAccessKey key)
     {
         var name = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
-        if (key.Digit is { } digit) name.Inlines.Add(new Run($"{digit}  ") { Foreground = DetailBrush });
+        if (key.Digit is { } digit)
+        {
+            var number = new Run($"{digit}  ");
+            number.SetResourceReference(TextElement.ForegroundProperty, "SubtleText");
+            name.Inlines.Add(number);
+        }
         if (key.LetterIndex >= 0)
         {
             name.Inlines.Add(new Run(mode.Name[..key.LetterIndex]));
@@ -97,9 +101,9 @@ internal partial class PromptSelectionWindow : Window
         {
             Text = mode.ProviderLabel,
             FontSize = 10.5,
-            Foreground = DetailBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
+        detail.SetResourceReference(TextBlock.ForegroundProperty, "SubtleText");
         return new StackPanel { Children = { name, detail } };
     }
 

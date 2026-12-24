@@ -3,10 +3,18 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="CopyFixPaste" Width="340" SizeToContent="Height"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent" Opacity="0"
-        Topmost="True" ShowInTaskbar="False" WindowStartupLocation="Manual" ResizeMode="NoResize">
-    <Border Background="#1E1E1E" CornerRadius="8" Padding="12,10" BorderBrush="#555555" BorderThickness="1">
+        Topmost="True" ShowInTaskbar="False" WindowStartupLocation="Manual" ResizeMode="NoResize"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12" Foreground="{DynamicResource Text}">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/CopyFixPaste;component/UI/Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Border Background="{DynamicResource WindowBackground}" CornerRadius="8" Padding="12,10" BorderBrush="{DynamicResource ControlBorder}" BorderThickness="1">
         <StackPanel>
-            <TextBlock x:Name="MessageText" Foreground="White" TextWrapping="Wrap"/>
+            <TextBlock x:Name="MessageText" TextWrapping="Wrap"/>
             <!-- One button per answer, added in the constructor. -->
             <WrapPanel x:Name="Buttons" HorizontalAlignment="Right" Margin="0,10,0,0"/>
         </StackPanel>

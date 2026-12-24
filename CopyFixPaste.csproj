@@ -3,17 +3,6 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <!-- Major.minor: raise the minor number for new features, the major one for changes that break
-         settings or habits. Shown in the tray icon's tooltip, in Settings and in the exe's properties. -->
-    <Version>2.5.1</Version>
-    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <Product>CopyFixPaste</Product>
-    <Description>Rewrites selected text with an LLM from a global shortcut.</Description>
-    <Authors>ristflo</Authors>
-    <Company>ristflo</Company>
-    <Copyright>Copyright © 2026 ristflo</Copyright>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/ristflo/CopyFixPaste</RepositoryUrl>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
@@ -35,7 +24,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Anthropic" Version="13.16.0" />
     <PackageReference Include="NHotkey.Wpf" Version="4.0.0" />
   </ItemGroup>
 
@@ -47,8 +35,21 @@
     <Resource Include="Assets/tray-dark.ico" />
   </ItemGroup>
 
-  <!-- The test project lives below this folder; keep its sources out of the app. -->
+  <!-- Everything that needs no Windows. -->
   <ItemGroup>
+    <ProjectReference Include="Shared/CopyFixPaste.Shared.csproj" />
+  </ItemGroup>
+
+  <!-- The other projects live below this folder; keep their sources out of the app. -->
+  <ItemGroup>
+    <Compile Remove="Shared/**" />
+    <Page Remove="Shared/**" />
+    <None Remove="Shared/**" />
+    <EmbeddedResource Remove="Shared/**" />
+    <Compile Remove="Linux/**" />
+    <Page Remove="Linux/**" />
+    <None Remove="Linux/**" />
+    <EmbeddedResource Remove="Linux/**" />
     <Compile Remove="tests/**" />
     <Page Remove="tests/**" />
     <None Remove="tests/**" />

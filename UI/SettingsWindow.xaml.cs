@@ -65,6 +65,11 @@ internal partial class SettingsWindow : Window
         ConfirmDelete = AskToDelete;
         _loading = true; // LoadDraft ends it
         InitializeComponent();
+        Appearance.Follow(this, changed: () =>
+        {
+            RefreshShortcutWarnings(); // the overview's rows hold their colour
+            _chart?.InvalidateVisual();
+        });
         _startsWithWindows = ReadStartup();
         _clipboardState = ReadClipboardFeatures();
         CollectRows();
@@ -559,7 +564,7 @@ internal partial class SettingsWindow : Window
 
     private void SetStatus(string message, StatusKind kind)
     {
-        txtStatus.Foreground = (Brush)FindResource(kind == StatusKind.Error ? "ErrorText" : "SuccessText");
+        txtStatus.SetResourceReference(TextBlock.ForegroundProperty, kind == StatusKind.Error ? "ErrorText" : "SuccessText");
         txtStatus.Text = message;
         txtStatus.ToolTip = message.Length > 0 ? message : null;
     }

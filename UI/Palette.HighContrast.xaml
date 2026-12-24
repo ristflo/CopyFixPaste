@@ -1,0 +1,67 @@
+<!--
+    The colours of the contrast theme chosen in Windows. They are read when this file is loaded, so Appearance loads it
+    again after a change. State that the other palettes show with a fill shows here with a border, a bar or the text.
+-->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- The accent, and text on it -->
+    <SolidColorBrush x:Key="Accent" Color="{x:Static SystemColors.HighlightColor}"/>
+    <SolidColorBrush x:Key="AccentHover" Color="{x:Static SystemColors.HighlightColor}"/>
+    <SolidColorBrush x:Key="AccentPressed" Color="{x:Static SystemColors.HighlightColor}"/>
+    <SolidColorBrush x:Key="OnAccent" Color="{x:Static SystemColors.HighlightTextColor}"/>
+
+    <!-- Soft accent fill: info bar, badge, chosen segment, active recorder -->
+    <SolidColorBrush x:Key="AccentSoft" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="BadgeText" Color="{x:Static SystemColors.WindowTextColor}"/>
+
+    <!-- Links and the keyboard focus -->
+    <SolidColorBrush x:Key="Link" Color="{x:Static SystemColors.HotTrackColor}"/>
+    <SolidColorBrush x:Key="LinkHover" Color="{x:Static SystemColors.HotTrackColor}"/>
+    <SolidColorBrush x:Key="FocusBorder" Color="{x:Static SystemColors.WindowTextColor}"/>
+
+    <!-- Text -->
+    <SolidColorBrush x:Key="Text" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="SubtleText" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="DisabledText" Color="{x:Static SystemColors.GrayTextColor}"/>
+    <SolidColorBrush x:Key="WarningText" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="ErrorText" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="SuccessText" Color="{x:Static SystemColors.WindowTextColor}"/>
+
+    <!-- Surfaces -->
+    <SolidColorBrush x:Key="WindowBackground" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="Surface" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="InfoBarBackground" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="Separator" Color="{x:Static SystemColors.WindowTextColor}"/>
+
+    <!-- Buttons -->
+    <SolidColorBrush x:Key="ControlFill" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="ControlFillHover" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="ControlFillPressed" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="ControlBorder" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="ControlBorderHover" Color="{x:Static SystemColors.HighlightColor}"/>
+
+    <!-- Edges of inputs, check boxes and radio buttons: at least 3:1, since the edge is what shows the control -->
+    <SolidColorBrush x:Key="InputBorder" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="InputBorderHover" Color="{x:Static SystemColors.HighlightColor}"/>
+
+    <!-- Navigation and list rows -->
+    <SolidColorBrush x:Key="NavHover" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="NavSelected" Color="{x:Static SystemColors.WindowColor}"/>
+
+    <!-- Entries of a drop-down -->
+    <SolidColorBrush x:Key="ItemHover" Color="{x:Static SystemColors.HighlightColor}"/>
+    <SolidColorBrush x:Key="ItemHoverText" Color="{x:Static SystemColors.HighlightTextColor}"/>
+    <SolidColorBrush x:Key="ItemSelected" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="ItemSelectedText" Color="{x:Static SystemColors.HotTrackColor}"/>
+
+    <!-- Chart -->
+    <SolidColorBrush x:Key="ChartBarHover" Color="{x:Static SystemColors.HotTrackColor}"/>
+    <SolidColorBrush x:Key="ChartSlotHover" Color="{x:Static SystemColors.WindowColor}"/>
+    <SolidColorBrush x:Key="ChartGrid" Color="{x:Static SystemColors.GrayTextColor}"/>
+    <SolidColorBrush x:Key="ChartBaseline" Color="{x:Static SystemColors.WindowTextColor}"/>
+
+    <!-- Scroll bars -->
+    <SolidColorBrush x:Key="ScrollThumb" Color="{x:Static SystemColors.WindowTextColor}"/>
+    <SolidColorBrush x:Key="ScrollThumbHover" Color="{x:Static SystemColors.HighlightColor}"/>
+</ResourceDictionary>

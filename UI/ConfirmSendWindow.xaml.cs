@@ -11,6 +11,7 @@ internal partial class ConfirmSendWindow : Window
     public ConfirmSendWindow(SendPreview preview)
     {
         InitializeComponent();
+        Appearance.Follow(this);
         var source = preview.SourceApp is { Length: > 0 } app ? $" from {app}" : "";
         HeaderText.Text = $"Send {preview.Text.Length:N0} characters{source} to {preview.ProviderLabel}?";
         if (preview.SourceUncertain) WarningText.Visibility = Visibility.Visible;

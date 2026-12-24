@@ -272,7 +272,7 @@ internal partial class SettingsWindow
         if (line is null) return;
         line.Text = line == warnModeSecondKey && text.Length > 0 ? GlyphError : text;
         if (line == warnModeSecondKey) line.ToolTip = text.Length > 0 ? text : null;
-        line.Foreground = (Brush)FindResource(brushKey);
+        line.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
     }
 
     /// <summary>What an empty shortcut means for the user. Rewrite clipboard is also in the tray menu.</summary>

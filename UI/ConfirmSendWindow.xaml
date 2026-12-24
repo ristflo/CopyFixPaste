@@ -3,17 +3,27 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="CopyFixPaste: send this text?" Width="480" SizeToContent="Height" MaxHeight="560"
         WindowStartupLocation="CenterScreen" Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12"
+        Background="{DynamicResource WindowBackground}" Foreground="{DynamicResource Text}"
         Icon="/CopyFixPaste;component/app.ico">
-    <DockPanel Margin="14">
-        <TextBlock DockPanel.Dock="Top" x:Name="HeaderText" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock DockPanel.Dock="Top" x:Name="WarningText" Foreground="#9A6700" TextWrapping="Wrap" Margin="0,6,0,0"
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/CopyFixPaste;component/UI/Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <DockPanel Margin="18,14,18,16">
+        <TextBlock DockPanel.Dock="Top" x:Name="HeaderText" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock DockPanel.Dock="Top" x:Name="WarningText" Foreground="{DynamicResource WarningText}" TextWrapping="Wrap" Margin="0,6,0,0"
                    Visibility="Collapsed"
                    Text="CopyFixPaste couldn't verify which app copied this text. Check it before sending."/>
-        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-            <Button Content="_Send" MinWidth="90" Padding="10,4" IsDefault="True" Click="Send_Click"/>
-            <Button Content="Cancel" MinWidth="90" Padding="10,4" Margin="8,0,0,0" IsCancel="True"/>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button Content="_Send" Style="{StaticResource AccentButton}" MinWidth="88" IsDefault="True" Click="Send_Click"/>
+            <Button Content="Cancel" MinWidth="88" Margin="8,0,0,0" IsCancel="True"/>
         </StackPanel>
-        <TextBox x:Name="PreviewBox" Margin="0,10,0,0" IsReadOnly="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="360"
-                 VerticalScrollBarVisibility="Auto" FontFamily="Consolas"/>
+        <TextBox x:Name="PreviewBox" Style="{StaticResource MultiLine}" Margin="0,10,0,0" IsReadOnly="True" MinHeight="120" MaxHeight="360"
+                 FontFamily="Consolas"/>
     </DockPanel>
 </Window>

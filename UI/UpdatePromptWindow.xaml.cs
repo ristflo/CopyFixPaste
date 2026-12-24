@@ -26,6 +26,7 @@ internal partial class UpdatePromptWindow : Window
     public UpdatePromptWindow(ReleaseInfo release, string currentVersion, string? cannotInstall, Window? owner, bool remindsLater = true)
     {
         InitializeComponent();
+        Appearance.Follow(this);
         _release = release;
         _cannotInstall = cannotInstall is not null;
 
