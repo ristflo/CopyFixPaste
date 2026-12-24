@@ -8,6 +8,8 @@ CopyFixPaste is a Windows tray app that rewrites text with an LLM. Select text i
 - One provider: a local model server, the Claude CLI, the Antigravity CLI, a Gemini API key or a Claude API key
 - To build it: the .NET 10 SDK
 
+On Linux, there is an early preview for GNOME on Wayland. It rewrites text from global shortcuts too, but has no windows yet and no package, so you build it yourself. Its source code and instructions are on the [`cross-platform` branch](https://github.com/ristflo/CopyFixPaste/tree/cross-platform#linux-preview).
+
 ## Install
 
 Download `CopyFixPaste-<version>-win-x64-portable.zip` from the [releases](https://github.com/ristflo/CopyFixPaste/releases), unpack it anywhere and run `CopyFixPaste.exe`. It needs no .NET. The app has no main window; it adds an icon to the notification area. The first start takes a few seconds longer, because the exe unpacks WPF's native libraries into a cache folder.
