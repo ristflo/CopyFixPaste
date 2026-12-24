@@ -21,6 +21,11 @@
     <ProjectReference Include="..\..\CopyFixPaste.csproj" />
   </ItemGroup>
 
+  <!-- The test helpers both projects use. -->
+  <ItemGroup>
+    <Compile Include="../CopyFixPaste.Shared.Tests/Fakes.cs;../CopyFixPaste.Shared.Tests/FakeGitHub.cs;../CopyFixPaste.Shared.Tests/FakeUpdateHost.cs;../CopyFixPaste.Shared.Tests/TempFolder.cs;../CopyFixPaste.Shared.Tests/TestPaths.cs" LinkBase="Shared" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="System.Net.Http" />
