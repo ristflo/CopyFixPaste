@@ -33,7 +33,7 @@ internal sealed class NHotkeyRegistrar : IHotkeyRegistrar
     {
         try
         {
-            HotkeyManager.Current.AddOrReplace(binding.Name, WpfKeys.ToWpf(binding.Chord.Key), WpfKeys.ToWpf(binding.Chord.Modifiers), binding.Handler);
+            HotkeyManager.Current.AddOrReplace(binding.Name, binding.Chord.Key, binding.Chord.Modifiers, binding.Handler);
             return true;
         }
         catch (HotkeyAlreadyRegisteredException)

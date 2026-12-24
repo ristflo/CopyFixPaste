@@ -1,8 +1,4 @@
 <Solution>
   <Project Path="CopyFixPaste.csproj" />
-  <Project Path="Linux/CopyFixPaste.Linux.csproj" />
-  <Project Path="Shared/CopyFixPaste.Shared.csproj" />
-  <Project Path="tests/CopyFixPaste.Linux.Tests/CopyFixPaste.Linux.Tests.csproj" />
-  <Project Path="tests/CopyFixPaste.Shared.Tests/CopyFixPaste.Shared.Tests.csproj" />
   <Project Path="tests/CopyFixPaste.Tests/CopyFixPaste.Tests.csproj" />
 </Solution>

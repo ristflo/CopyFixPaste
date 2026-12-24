@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using System.Windows.Interop;
 using CopyFixPaste.Core;
 
@@ -33,13 +34,13 @@ internal sealed class HotkeyProbe : IHotkeyProbe, IDisposable
         return !free;
     }
 
-    private static uint Modifiers(ShortcutModifiers modifiers)
+    private static uint Modifiers(ModifierKeys modifiers)
     {
         uint result = 0;
-        if (modifiers.HasFlag(ShortcutModifiers.Alt)) result |= NativeMethods.MOD_ALT;
-        if (modifiers.HasFlag(ShortcutModifiers.Control)) result |= NativeMethods.MOD_CONTROL;
-        if (modifiers.HasFlag(ShortcutModifiers.Shift)) result |= NativeMethods.MOD_SHIFT;
-        if (modifiers.HasFlag(ShortcutModifiers.Windows)) result |= NativeMethods.MOD_WIN;
+        if (modifiers.HasFlag(ModifierKeys.Alt)) result |= NativeMethods.MOD_ALT;
+        if (modifiers.HasFlag(ModifierKeys.Control)) result |= NativeMethods.MOD_CONTROL;
+        if (modifiers.HasFlag(ModifierKeys.Shift)) result |= NativeMethods.MOD_SHIFT;
+        if (modifiers.HasFlag(ModifierKeys.Windows)) result |= NativeMethods.MOD_WIN;
         return result;
     }
 
