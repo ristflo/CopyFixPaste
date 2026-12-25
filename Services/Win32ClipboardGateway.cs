@@ -84,22 +84,22 @@ internal sealed class Win32ClipboardGateway : IClipboardGateway, IDisposable
         }
     }
 
-    public async Task<ClipboardWriteStatus> WriteTextAsync(string text, uint? expectedSequence, bool includeInHistory, Func<bool>? stillValid)
+    public async Task<ClipboardWriteResult> WriteTextAsync(string text, uint? expectedSequence, bool includeInHistory, Func<bool>? stillValid)
     {
         var clock = Stopwatch.StartNew();
         while (true)
         {
-            if (stillValid is not null && !stillValid()) return ClipboardWriteStatus.Superseded;
+            if (stillValid is not null && !stillValid()) return new(ClipboardWriteStatus.Superseded);
 
             if (OpenClipboard(_owner.Handle))
             {
                 try
                 {
                     if (expectedSequence is { } expected && GetClipboardSequenceNumber() != expected)
-                        return ClipboardWriteStatus.Changed;
+                        return new(ClipboardWriteStatus.Changed);
 
-                    if (!EmptyClipboard()) return ClipboardWriteStatus.Failed;
-                    if (!SetUnicodeText(text)) return ClipboardWriteStatus.Failed;
+                    if (!EmptyClipboard()) return new(ClipboardWriteStatus.Failed);
+                    if (!SetUnicodeText(text)) return new(ClipboardWriteStatus.Failed);
 
                     if (!includeInHistory)
                     {
@@ -108,7 +108,7 @@ internal sealed class Win32ClipboardGateway : IClipboardGateway, IDisposable
                         SetDword(_excludeFromMonitoring, 0);
                     }
 
-                    return ClipboardWriteStatus.Written;
+                    return new(ClipboardWriteStatus.Written, GetClipboardSequenceNumber());
                 }
                 finally
                 {
@@ -116,7 +116,7 @@ internal sealed class Win32ClipboardGateway : IClipboardGateway, IDisposable
                 }
             }
 
-            if (clock.Elapsed > WriteDeadline) return ClipboardWriteStatus.Busy;
+            if (clock.Elapsed > WriteDeadline) return new(ClipboardWriteStatus.Busy);
             await Task.Delay(RetryDelay);
         }
     }

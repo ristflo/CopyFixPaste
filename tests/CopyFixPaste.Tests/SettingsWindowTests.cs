@@ -42,8 +42,7 @@ internal sealed class FakeProbe(params string[] inUse) : IHotkeyProbe
         return _inUse.Contains(chord);
     }
 
-    public static HotkeyChord Chord(string text) =>
-        HotkeyParser.TryParse(text, out var chord, out var error) ? chord : throw new ArgumentException(error);
+    public static HotkeyChord Chord(string text) => TestChords.Parse(text);
 }
 
 /// <summary>A Settings window on a temp config, a test registry and in-memory shortcuts. Build it on the UI thread.</summary>
@@ -299,6 +298,34 @@ public class SettingsWindowTests
         w.tabs.SelectedItem = w.tabProviders;
         Assert.Equal(ProviderIds.Local, ((ProviderListItem)w.lstProviders.SelectedItem).Id);
         Assert.True(w.lstProviders.Items.Cast<ProviderListItem>().Single(p => p.Id == ProviderIds.Anthropic).HasNotice);
+    });
+
+    [Fact]
+    public void A_late_connection_check_cannot_report_on_another_provider() => UiThread.Run(() =>
+    {
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = new GatedHandler(answer.Task, _ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var h = new SettingsHarness(http: server);
+        var w = h.Window;
+        var context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try
+        {
+            w.tabs.SelectedItem = w.tabProviders;
+            var check = w.CheckConnectionAsync();
+            Assert.False(w.btnCheck.IsEnabled);
+            w.lstProviders.SelectedItem = w.lstProviders.Items.Cast<ProviderListItem>().Single(p => p.Id == ProviderIds.Gemini);
+            answer.SetResult();
+            WaitFor(check);
+
+            Assert.True(w.btnCheck.IsEnabled);
+            Assert.Empty(w.txtCheckResult.Text);
+            Assert.Null(w.txtCheckResult.ToolTip);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
     });
 
     [Fact]

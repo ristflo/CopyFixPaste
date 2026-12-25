@@ -97,6 +97,7 @@ internal partial class SettingsWindow
 
     private void ProviderList_Changed(object sender, SelectionChangedEventArgs e)
     {
+        CancelConnectionCheck();
         var provider = SelectedProvider;
         pnlAnthropic.Visibility = VisibleIf(provider == ProviderIds.Anthropic);
         pnlGemini.Visibility = VisibleIf(provider == ProviderIds.Gemini);
@@ -105,6 +106,7 @@ internal partial class SettingsWindow
         pnlAgy.Visibility = VisibleIf(provider == ProviderIds.AntigravityCli);
         btnCheck.IsEnabled = provider is not null;
         txtCheckResult.Text = "";
+        txtCheckResult.ToolTip = null;
     }
 
     private async void LocalModel_DropDownOpened(object sender, EventArgs e) => await ShowRunningModelsAsync(cmbLocalModel);
@@ -222,9 +224,21 @@ internal partial class SettingsWindow
 
     // ---------------- Connection check ----------------
 
-    /// <summary>Checks the provider selected in the list, with the values on screen and a typed key, before saving.</summary>
-    private async void CheckConnection_Click(object sender, RoutedEventArgs e)
+    private void CancelConnectionCheck()
     {
+        var pending = _checkCts;
+        _checkCts = null;
+        pending?.Cancel(); // the owning task disposes its source
+    }
+
+    private async void CheckConnection_Click(object sender, RoutedEventArgs e) => await CheckConnectionAsync();
+
+    /// <summary>Checks the provider selected in the list, with the values on screen and a typed key, before saving.</summary>
+    internal async Task CheckConnectionAsync()
+    {
+        CancelConnectionCheck();
+        using var check = new CancellationTokenSource(ProviderDeadlines.CheckOverall);
+        _checkCts = check;
         try
         {
             if (SelectedProvider is not { } provider) return;
@@ -237,23 +251,25 @@ internal partial class SettingsWindow
                 return;
             }
 
-            _checkCts?.Cancel();
-            _checkCts?.Dispose();
-            _checkCts = new CancellationTokenSource(ProviderDeadlines.CheckOverall);
             btnCheck.IsEnabled = false;
             ShowCheckResult("SubtleText", "Checking…");
 
-            var result = await _ctx.Providers.CheckAsync(provider, _draft.Providers, typed, _checkCts.Token);
+            var result = await _ctx.Providers.CheckAsync(provider, _draft.Providers, typed, check.Token);
+            if (_checkCts != check) return;
             ShowCheckResult(result.Success ? "SuccessText" : "ErrorText", result.Message);
         }
         catch (Exception ex)
         {
             Diagnostics.Error("check", ex);
-            ShowCheckResult("ErrorText", "The check failed unexpectedly.");
+            if (_checkCts == check) ShowCheckResult("ErrorText", "The check failed unexpectedly.");
         }
         finally
         {
-            btnCheck.IsEnabled = SelectedProvider is not null;
+            if (_checkCts == check)
+            {
+                _checkCts = null;
+                btnCheck.IsEnabled = SelectedProvider is not null;
+            }
         }
     }
 

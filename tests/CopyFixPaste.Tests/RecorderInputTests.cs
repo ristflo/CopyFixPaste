@@ -39,7 +39,7 @@ public sealed class RecorderInputTests
         var result = RecorderInput.Interpret(Key.K, Key.None, ModifierKeys.Control | ModifierKeys.Shift);
 
         Assert.Equal(RecorderAction.Record, result.Action);
-        Assert.Equal(new HotkeyChord(Key.K, ModifierKeys.Control | ModifierKeys.Shift), result.Chord);
+        Assert.Equal(new HotkeyChord(ShortcutKey.K, ShortcutModifiers.Control | ShortcutModifiers.Shift), result.Chord);
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public sealed class RecorderInputTests
         var result = RecorderInput.Interpret(Key.System, Key.Q, ModifierKeys.Alt | ModifierKeys.Shift);
 
         Assert.Equal(RecorderAction.Record, result.Action);
-        Assert.Equal(new HotkeyChord(Key.Q, ModifierKeys.Alt | ModifierKeys.Shift), result.Chord);
+        Assert.Equal(new HotkeyChord(ShortcutKey.Q, ShortcutModifiers.Alt | ShortcutModifiers.Shift), result.Chord);
     }
 
     [Fact]

@@ -8,7 +8,7 @@ CopyFixPaste is a Windows tray app that rewrites text with an LLM. Select text i
 - One provider: a local model server, the Claude CLI, the Antigravity CLI, a Gemini API key or a Claude API key
 - To build it: the .NET 10 SDK
 
-On Linux, there is an early preview for GNOME on Wayland. It rewrites text from global shortcuts too, but has no windows yet and no package, so you build it yourself. Its source code and instructions are on the [`cross-platform` branch](https://github.com/ristflo/CopyFixPaste/tree/cross-platform#linux-preview).
+The [Linux preview](#linux-preview) runs on GNOME with Wayland. It supports global shortcuts and desktop notifications. Build it from source using the instructions below.
 
 ## Install
 
@@ -117,11 +117,11 @@ Choose the default provider in Settings, and a different one per mode if you lik
 | Gemini API | A Gemini API key | This is Google's public API with its own key. To use your Google sign-in instead, choose the Antigravity CLI. |
 | Claude API | An Anthropic API key | The default model is `claude-haiku-5-5`. Use `claude-sonnet-5-5` or `claude-opus-5-5` for harder prompts. |
 
-The local server URL defaults to `http://127.0.0.1:11434`, Ollama's port. llama.cpp's `llama-server` listens on 8080 by default and vLLM on 8000. A trailing `/v1` is accepted. With the thinking level Default or Off, the request asks the model not to think, because a rewrite should come back quickly; Low, Medium and High ask for that much reasoning.
+The local server URL defaults to `http://127.0.0.1:11434`, Ollama's port. llama.cpp's `llama-server` listens on 8080 by default and vLLM on 8000. A trailing `/v1` is accepted. Enter the final server address because provider requests do not follow HTTP redirects. With the thinking level Default or Off, the request asks the model not to think, because a rewrite should come back quickly; Low, Medium and High ask for that much reasoning.
 
 The Claude CLI is looked for on `PATH`, in `%USERPROFILE%\.local\bin` and in `%APPDATA%\npm`. Set its path in Settings if it is elsewhere.
 
-The Antigravity CLI is looked for on `PATH` and in `%LOCALAPPDATA%\agy\bin`, where its installer puts it. Unlike the Claude CLI, it can't be told to run without tools or with its own system prompt, so the mode's prompt and the text are sent together as the `-p` argument. This limits the text to about 30,000 characters. Actions you haven't approved in its settings are refused, and its empty working folder gives it no files to read. Its model IDs, such as `gemini-4-hydrogen-low`, are listed by `agy models`; leave the model empty for its default. A rewrite takes 10 to 20 seconds. The CLI saves every run as a conversation, which holds the text, so CopyFixPaste deletes it once the result is back. A cancelled rewrite can leave one behind; `agy conversations list` shows them and `agy conversations clean` removes them.
+The Antigravity CLI is looked for on `PATH` and in `%LOCALAPPDATA%\agy\bin`, where its installer puts it. Unlike the Claude CLI, it can't be told to run without tools or with its own system prompt, so the mode's prompt and the text are sent together as the `-p` argument. This limits the text to about 30,000 characters. Actions you haven't approved in its settings are refused, and its empty working folder gives it no files to read. Its model IDs, such as `gemini-4-hydrogen-low`, are listed by `agy models`; leave the model empty for its default. A rewrite takes 10 to 20 seconds. The CLI saves every run as a conversation, which holds the text, so CopyFixPaste asks the CLI to delete it once the result is back. Cancellation, an early exit or a failed cleanup can leave one behind; `agy conversations list` shows them and `agy conversations clean` removes them.
 
 API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` and `CopyFixPaste/Gemini`, never in the settings file. Each provider reads only its own key.
 
@@ -168,22 +168,52 @@ API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` an
 | Starting CopyFixPaste does nothing | It is already running: the second start opens its Settings. Version 1.1, if it still runs, holds the same lock; quit it from its tray menu first. |
 | Anything else | Read the log. Each rewrite writes its stages and the type of any error. |
 
+## Linux (preview)
+
+A first version for Linux does the rewrite itself but has no windows yet: no Settings, no popup and no tray icon. It is tested on Ubuntu 26.04 with GNOME 50 on Wayland. There is no package; build it with the .NET 10 SDK and run it in a terminal on the desktop:
+
+```bash
+dotnet build Linux -c Release
+Linux/bin/Release/net10.0/copyfixpaste
+```
+
+1. The first start opens two dialogs of the desktop. In "Remote Desktop", turn on **Allow Remote Interaction** and **Allow Clipboard Access**, keep **Remember This Selection** on and choose **Share**. CopyFixPaste needs this to press Ctrl+C and Ctrl+V in other apps; nothing is shared with other computers. In the second dialog, add the shortcuts. Later starts ask nothing.
+2. When the terminal says "Ready", select text in an app and press the shortcut. Ctrl+C in the terminal ends CopyFixPaste.
+
+The settings are in `~/.local/share/CopyFixPaste/CopyFixPaste.settings.jsonc`, in the same format as on Windows, so you can copy the file from there. Change it in a text editor and start CopyFixPaste again. API keys are kept in the desktop's password store: `copyfixpaste --set-key claude` or `--set-key gemini` saves one, `--delete-key` deletes it. `--forget-permission` makes the next start ask for the permission again.
+
+Messages and questions appear as notifications. GNOME shows their buttons (**Cancel**, **Copy last result**) when the pointer is on them. With the popup turned on in the settings, a notification offers the default mode and two more. If `ConfirmBeforeSending` is on, a separate notification shows the character count and selected provider. Only **Send** confirms the request. The text itself stays out of notifications.
+
+Wayland keeps apps apart, so some protections of the Windows version are missing:
+
+- CopyFixPaste can't see which app is in front. In a terminal, the copy keystroke Ctrl+C stops the running program. Set `"CopyKeystroke": "Ctrl+Insert"` if you often have a terminal in front.
+- It can't see whether you clicked or typed while waiting, and pastes into the app that is then in front. Wait for the result before you go on, or set `"PasteResult": false` to get it on the clipboard only.
+- The result stays on the clipboard only while CopyFixPaste runs.
+- **Wait for a second key** has no effect: the main shortcuts use the default mode at once.
+- Shortcuts with keys that differ between keyboard layouts, such as `Oem3`, don't work.
+
 ## Development
 
 | Folder | Contents |
 | --- | --- |
-| `Core` | The rewrite itself, free of Windows calls: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format, response parsers, word counts and the completion estimate. |
-| `Services` | Windows and network: clipboard, input, global shortcuts, Credential Manager, the log, the providers in `Services\Llm`, the statistics file in `Services\Statistics`, the update check, download and exe swap in `Services\Updates`, and install, uninstall and delete in `Services\Installation`. |
-| `Configuration` | The config model (`AppConfig` and its sections), finding, loading, saving and migrating the config file, and change notices. |
+| `App.xaml.cs` and `App.*.cs` | Windows startup and shutdown, tray and shortcut handling. `App.Installation.cs`, `App.Updates.cs` and `App.OperationUi.cs` connect the corresponding services and windows. |
+| `Shared` | The library `CopyFixPaste.Shared`: everything that needs no Windows. It builds and passes its tests on Linux too, for the Linux app. The next five rows describe it. |
+| `Shared\Core` | The rewrite itself: `OperationCoordinator`, selection capture, paste-back, shortcut parsing, prompt format, response parsers, word counts and the completion estimate. `ProviderParsers.Local.cs`, `ProviderParsers.Cloud.cs` and `ProviderParsers.Cli.cs` group response handling by protocol. |
+| `Shared\Configuration` | The config model (`AppConfig` and its sections), finding, loading, saving and migrating the config file, and change notices. |
+| `Shared\Services\Llm` | The providers. |
+| `Shared\Services\Statistics` | The statistics file. |
+| `Shared\Services\Updates` | The update check, download and exe swap. |
+| `Linux` | The Linux app `copyfixpaste`. `Linux\Desktop` reaches the desktop through D-Bus: the XDG desktop portal for shortcuts, keystrokes and the clipboard, notifications, and the Secret Service for API keys. It compiles on Windows too. |
+| `Services` | Windows: clipboard, input, global shortcuts, Credential Manager, and install, uninstall and delete in `Services\Installation`. |
 | `UI` | The Settings window (split by page into `SettingsWindow.*.cs`, styled by `Theme.xaml` with the colours of `Palette.*.xaml`, which `Appearance.cs` picks, and with hover texts in `HelpTexts.cs`), the mode popup, the prompts at the pointer, the confirmation dialog, the update question, the notification, the two working indicators, the statistics chart and the tray icon. |
 | `Assets` | The icons as SVG, and the tray icons made from them. `copy-check.svg` is the tray icon; `app-icon.svg` and, for small sizes, `app-icon-small.svg` are the program icon, `app.ico`. Run `tools\make-icons.ps1` after changing an SVG, and again with `-DocsFolder docs\icons` for the copies in `docs\icons`. |
-| `tests` | xunit tests for all of the above. |
+| `tests` | xunit tests: `CopyFixPaste.Shared.Tests` for the shared library, on Windows and Linux (`dotnet test tests/CopyFixPaste.Shared.Tests`), `CopyFixPaste.Linux.Tests` for the parts of the Linux app that need no desktop, and `CopyFixPaste.Tests` for the Windows app. `tests/linux-desktop/run.sh`, on Linux only, tests the Linux app end to end in an invisible GNOME session of its own, with a real text editor and a stand-in for the AI model. |
 
 `OperationCoordinator` runs one rewrite: capture (with the wait for a second key, `SecondKeyListener`, next to it), confirmation and mode choice, the check that the text fits the model, provider call, the check of the result's length, clipboard commit and paste-back. It reaches the clipboard, keyboard input, the provider and the windows only through interfaces (`IClipboardGateway`, `IInputEnvironment`, `ITextProvider`, `IOperationUi`) and takes time from a `TimeProvider`, so the tests replace Windows with fakes and run without waiting. Provider tests use stub HTTP servers and a stub `claude.cmd`.
 
 The mode's prompt is sent as the system prompt and the text as the user message, wrapped in `<text>` tags, so that text which reads like a question or an instruction is rewritten and not answered.
 
-The version is major.minor and set in `CopyFixPaste.csproj`. Raise the minor number for new features and the major one for changes that break settings or habits. A release is tagged `v<version>` and carries the portable zip and its `.sha256` file; the updater compares the tag with the running version, including a build part such as 2.0.1. The zip is named with major.minor, plus the build part only when it is not 0. Attach the `.sha256` file before the zip, and check that a zip already attached to the release has the same SHA-256 as the local one (GitHub shows it as the asset's digest); if not, replace both files.
+The version is major.minor and set in `Directory.Build.props`, for all projects; `app.manifest` repeats it. Raise the minor number for new features and the major one for changes that break settings or habits. A release is tagged `v<version>` and carries the portable zip and its `.sha256` file; the updater compares the tag with the running version, including a build part such as 2.0.1. The zip is named with major.minor, plus the build part only when it is not 0. Attach the `.sha256` file before the zip, and check that a zip already attached to the release has the same SHA-256 as the local one (GitHub shows it as the asset's digest); if not, replace both files.
 
 Command-line arguments, used by the app itself: `--uninstall` (the uninstall entry in Windows), `--after-update <old version>` and `--wait-pid <pid>` (the updater and the installer start the new copy with these; it waits up to 15 seconds for the old process to exit and up to 30 seconds for its single-instance lock), and `--settings` (open Settings after start; a second instance passes it to the running one). A build of the source tree (a `CopyFixPaste.csproj` in the exe's folder or up to five folders above it) never installs, uninstalls, deletes or updates itself. Install and removal work only with the files `AppFiles` names; their tests run in temporary folders with a test registry key, and the cleanup script is tested as text, never run.
 

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Everything that needs no Windows: the rewrite itself, the settings, the providers, the statistics and the
+       update check. It must build and pass its tests on Linux too, so no WPF, registry or user32 here. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>CopyFixPaste</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="13.16.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CopyFixPaste" />
+    <InternalsVisibleTo Include="copyfixpaste" />
+    <InternalsVisibleTo Include="CopyFixPaste.Tests" />
+    <InternalsVisibleTo Include="CopyFixPaste.Linux.Tests" />
+    <InternalsVisibleTo Include="CopyFixPaste.Shared.Tests" />
+  </ItemGroup>
+
+</Project>

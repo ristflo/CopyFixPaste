@@ -97,8 +97,7 @@ internal partial class SettingsWindow : Window
             _closed = true;
             WatchModelText(false);
             EndRecording();
-            _checkCts?.Cancel();
-            _checkCts?.Dispose();
+            CancelConnectionCheck();
             CancelModelList();
             (_ctx.Probe as IDisposable)?.Dispose();
         };

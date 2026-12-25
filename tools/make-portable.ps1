@@ -11,9 +11,9 @@ $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'CopyFixPaste.csproj'
 $rid = 'win-x64'
 
-[xml]$csproj = Get-Content $project
-$version = ($csproj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
-if (-not $version) { throw 'No <Version> in CopyFixPaste.csproj.' }
+[xml]$props = Get-Content (Join-Path $root 'Directory.Build.props')
+$version = ($props.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+if (-not $version) { throw 'No <Version> in Directory.Build.props.' }
 # The zip is named like the updater expects it (AppVersions.Display): major.minor, plus the build and revision parts
 # only when they are not 0, so <Version>2.1.0</Version> gives CopyFixPaste-2.1-... and 2.1.3 gives CopyFixPaste-2.1.3-...
 $parsed = $null
@@ -52,15 +52,24 @@ Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.txt') $stage
 
 # The license texts of what the exe contains, taken from the packages the build used.
 $assets = Get-Content (Join-Path $root 'obj\project.assets.json') -Raw | ConvertFrom-Json
-$packages = $assets.packageFolders.PSObject.Properties.Name | Select-Object -First 1
-function Find-Package([string]$id) {
-    $dir = Get-ChildItem (Join-Path $packages $id.ToLowerInvariant()) -Directory -ErrorAction SilentlyContinue |
-        Sort-Object { [version]($_.Name -replace '-.*$', '') } | Select-Object -Last 1
-    if (-not $dir) { throw "Package $id not found in $packages." }
-    $dir.FullName
+$packages = $assets.packageFolders.PSObject.Properties.Name
+$framework = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.TargetFramework
+$manifest = Join-Path $root "obj\Release\$framework\$rid\CopyFixPaste.deps.json"
+$libraries = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).libraries.PSObject.Properties.Name
+
+function Find-BuildPackage([string]$id, [string]$library = $id) {
+    $matchesForId = @($libraries | Where-Object { $_.StartsWith("$library/", 'OrdinalIgnoreCase') })
+    if ($matchesForId.Count -ne 1) { throw "Expected one version of $library in $manifest." }
+    $resolved = $matchesForId[0].Split('/')[1]
+    foreach ($folder in $packages) {
+        $path = Join-Path $folder "$($id.ToLowerInvariant())\$resolved"
+        if (Test-Path -LiteralPath $path -PathType Container) { return $path }
+    }
+    throw "Package $id $resolved from $manifest was not found in the restore folders."
 }
-$anthropicPkg = Find-Package 'Anthropic'
-$runtimePkg = Find-Package "Microsoft.NETCore.App.Runtime.$rid"
+
+$anthropicPkg = Find-BuildPackage 'Anthropic'
+$runtimePkg = Find-BuildPackage "Microsoft.NETCore.App.Runtime.$rid" "runtimepack.Microsoft.NETCore.App.Runtime.$rid"
 Copy-Item (Join-Path $anthropicPkg 'LICENSE') (Join-Path $stage 'licenses\Apache-2.0.txt')
 Copy-Item (Join-Path $runtimePkg 'LICENSE.TXT') (Join-Path $stage 'licenses\dotnet-LICENSE.txt')
 Copy-Item (Join-Path $runtimePkg 'THIRD-PARTY-NOTICES.TXT') (Join-Path $stage 'licenses\dotnet-THIRD-PARTY-NOTICES.txt')
