@@ -22,6 +22,27 @@ public sealed class RecorderFocusTests
             RoutedEvent = Keyboard.PreviewKeyDownEvent,
         }));
 
+    /// <summary>With Ctrl held, WPF's own "next" control is the next recorder, which then waited for keys as well.</summary>
+    [Fact]
+    public void Leaving_a_recorder_while_Ctrl_is_held_does_not_start_the_next_one() => InEachRecorder((w, box) =>
+    {
+        var keys = new byte[256];
+        keys[0x11] = keys[0xA2] = 0x80; // Ctrl and left Ctrl, for this thread only
+        NativeTest.SetKeyboardState(keys);
+        try
+        {
+            Assert.Equal(ModifierKeys.Control, Keyboard.Modifiers);
+            box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w)!, 0, Key.Escape)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent,
+            });
+        }
+        finally
+        {
+            NativeTest.SetKeyboardState(new byte[256]);
+        }
+    });
+
     [Fact]
     public void A_click_on_an_empty_part_of_the_window_does_the_same() => InEachRecorder((w, _) => Press((UIElement)w.Content));
 
@@ -111,5 +132,10 @@ public sealed class RecorderFocusTests
     {
         [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
         public static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+        /// <summary>Sets the keys as the calling thread sees them; the real keyboard and other apps are not affected.</summary>
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        public static extern bool SetKeyboardState(byte[] keys);
     }
 }

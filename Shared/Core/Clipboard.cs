@@ -7,7 +7,7 @@ internal sealed record ClipboardReadResult(ClipboardReadStatus Status, string? T
 internal enum ClipboardWriteStatus
 {
     Written,
-    /// <summary>Someone else copied after the capture; nothing was written.</summary>
+    /// <summary>Another copy prevented the write or replaced the result before it could be verified.</summary>
     Changed,
     /// <summary>A newer operation replaced this one, or the app is exiting; nothing was written.</summary>
     Superseded,

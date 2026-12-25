@@ -8,7 +8,7 @@ namespace CopyFixPaste.Services;
 
 /// <summary>
 /// Clipboard access through the Win32 API on the UI (STA) thread. Reads and conditional writes check
-/// the sequence number while the clipboard is open, so no other program can change it in between.
+/// the expected sequence while the clipboard is open. Writes report the sequence after closing.
 /// Contention is retried with short asynchronous delays up to a deadline.
 /// </summary>
 internal sealed class Win32ClipboardGateway : IClipboardGateway, IDisposable
@@ -92,33 +92,47 @@ internal sealed class Win32ClipboardGateway : IClipboardGateway, IDisposable
             if (stillValid is not null && !stillValid()) return new(ClipboardWriteStatus.Superseded);
 
             if (OpenClipboard(_owner.Handle))
-            {
-                try
-                {
-                    if (expectedSequence is { } expected && GetClipboardSequenceNumber() != expected)
-                        return new(ClipboardWriteStatus.Changed);
-
-                    if (!EmptyClipboard()) return new(ClipboardWriteStatus.Failed);
-                    if (!SetUnicodeText(text)) return new(ClipboardWriteStatus.Failed);
-
-                    if (!includeInHistory)
-                    {
-                        SetDword(_canIncludeInHistory, 0);
-                        SetDword(_canUploadToCloud, 0);
-                        SetDword(_excludeFromMonitoring, 0);
-                    }
-
-                    return new(ClipboardWriteStatus.Written, GetClipboardSequenceNumber());
-                }
-                finally
-                {
-                    CloseClipboard();
-                }
-            }
+                return WriteAndClose(expectedSequence, () => WriteFormats(text, includeInHistory),
+                    CloseClipboard, GetClipboardSequenceNumber, () => GetClipboardOwner() == _owner.Handle);
 
             if (clock.Elapsed > WriteDeadline) return new(ClipboardWriteStatus.Busy);
             await Task.Delay(RetryDelay);
         }
+    }
+
+    internal static ClipboardWriteResult WriteAndClose(uint? expectedSequence, Func<bool> write,
+        Func<bool> close, Func<uint> getSequence, Func<bool> isOwner)
+    {
+        bool closed;
+        try
+        {
+            if (expectedSequence is { } expected && getSequence() != expected)
+                return new(ClipboardWriteStatus.Changed);
+            if (!write()) return new(ClipboardWriteStatus.Failed);
+        }
+        finally
+        {
+            closed = close();
+        }
+
+        if (!closed) return new(ClipboardWriteStatus.Failed);
+
+        // Windows can advance the sequence again during CloseClipboard. Sample it first,
+        // then check ownership so an intervening copy cannot be mistaken for our write.
+        uint written = getSequence();
+        return isOwner() ? new(ClipboardWriteStatus.Written, written) : new(ClipboardWriteStatus.Changed);
+    }
+
+    private bool WriteFormats(string text, bool includeInHistory)
+    {
+        if (!EmptyClipboard() || !SetUnicodeText(text)) return false;
+        if (!includeInHistory)
+        {
+            SetDword(_canIncludeInHistory, 0);
+            SetDword(_canUploadToCloud, 0);
+            SetDword(_excludeFromMonitoring, 0);
+        }
+        return true;
     }
 
     private static bool SetUnicodeText(string text)

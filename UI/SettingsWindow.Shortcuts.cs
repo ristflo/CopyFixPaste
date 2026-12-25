@@ -138,7 +138,14 @@ internal partial class SettingsWindow
         return IntPtr.Zero;
     }
 
-    private static void MoveOn(TextBox box) => box.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
+    /// <summary>
+    /// To the recorder's own clear button. Not with MoveFocus: while Ctrl is held, as it is for most shortcuts, "next" is the
+    /// next recorder, which would then record too.
+    /// </summary>
+    private void MoveOn(TextBox box)
+    {
+        if ((box.Parent as Panel)?.Children.OfType<Button>().FirstOrDefault()?.Focus() != true) pnlWindow.Focus();
+    }
 
     // ---------------- Main shortcut behaviour and default mode ----------------
 
