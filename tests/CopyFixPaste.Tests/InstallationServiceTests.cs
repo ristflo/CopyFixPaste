@@ -384,7 +384,8 @@ public sealed class CleanupScriptTests
         Assert.Equal("@echo off", Lines[0]);
         Assert.Equal("setlocal DisableDelayedExpansion", Lines[1]);
         Assert.Contains("chcp 65001 >NUL", Lines);
-        Assert.Contains("tasklist /FI \"PID eq 4242\" /FO CSV /NH 2>NUL | find /I \"CopyFixPaste.exe\" >NUL", Lines);
+        Assert.Contains(@"set tools=%SystemRoot%\System32", Lines);
+        Assert.Contains("\"%tools%\\tasklist.exe\" /FI \"PID eq 4242\" /FO CSV /NH 2>NUL | \"%tools%\\find.exe\" /I \"CopyFixPaste.exe\" >NUL", Lines);
         Assert.Contains($"if %tries% GEQ {CleanupScript.MaxWaitSeconds} goto remove", Lines);
 
         var removal = Lines.SkipWhile(line => line != ":remove").Skip(1).ToList();

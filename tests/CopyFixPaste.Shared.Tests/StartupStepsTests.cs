@@ -29,7 +29,7 @@ public sealed class StartupStepsTests : IDisposable
         Assert.False(first);
         Assert.True(second);
         Assert.Equal(["balloon"], ran);
-        var log = File.ReadAllText(Diagnostics.LogFile!);
+        var log = DiagnosticsLogTests.Read();
         Assert.Contains("[startup-legacy-key] error System.EntryPointNotFoundException", log);
         Assert.DoesNotContain("TaskDialogIndirect", log); // messages stay out of the log
     }
@@ -42,7 +42,7 @@ public sealed class StartupStepsTests : IDisposable
 
         Assert.False(installing);
         Assert.Equal(7, value);
-        Assert.Contains("[startup-install-offer]", File.ReadAllText(Diagnostics.LogFile!));
+        Assert.Contains("[startup-install-offer]", DiagnosticsLogTests.Read());
     }
 }
 
@@ -51,4 +51,12 @@ public sealed class StartupStepsTests : IDisposable
 public sealed class DiagnosticsLogTests
 {
     public const string Name = "Diagnostics";
+
+    /// <summary>The whole log. Other test classes run at the same time and may be writing to it.</summary>
+    internal static string Read()
+    {
+        using var file = new FileStream(Diagnostics.LogFile!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(file);
+        return reader.ReadToEnd();
+    }
 }

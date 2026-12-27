@@ -8,7 +8,8 @@ namespace CopyFixPaste.Services.Installation;
 /// The batch file that removes a copy of CopyFixPaste after it has exited: a running exe can't be deleted. It waits
 /// for the process, deletes each file of the <see cref="RemovalPlan"/> by its full name, removes the plan's folders
 /// with a plain rmdir (no /s, so a folder that still holds anything stays), and deletes itself. It holds no wildcard
-/// and no recursive delete.
+/// and no recursive delete. The Windows tools have full paths, because PATH may lead to others with the same names: with
+/// Git's find, the script didn't wait for the process and deleted too early.
 /// </summary>
 internal static class CleanupScript
 {
@@ -25,12 +26,13 @@ internal static class CleanupScript
         text.AppendLine("chcp 65001 >NUL");
         text.AppendLine("rem Removes CopyFixPaste after it has exited. Written by CopyFixPaste; it deletes itself when done.");
         text.AppendLine("set tries=0");
+        text.AppendLine(@"set tools=%SystemRoot%\System32");
         text.AppendLine(":wait");
-        text.AppendLine(CultureInfo.InvariantCulture, $"tasklist /FI \"PID eq {processId}\" /FO CSV /NH 2>NUL | find /I \"{Escape(exeName)}\" >NUL");
+        text.AppendLine(CultureInfo.InvariantCulture, $"\"%tools%\\tasklist.exe\" /FI \"PID eq {processId}\" /FO CSV /NH 2>NUL | \"%tools%\\find.exe\" /I \"{Escape(exeName)}\" >NUL");
         text.AppendLine("if errorlevel 1 goto remove");
         text.AppendLine("set /a tries+=1");
         text.AppendLine(CultureInfo.InvariantCulture, $"if %tries% GEQ {MaxWaitSeconds} goto remove");
-        text.AppendLine("ping -n 2 127.0.0.1 >NUL");
+        text.AppendLine("\"%tools%\\ping.exe\" -n 2 127.0.0.1 >NUL");
         text.AppendLine("goto wait");
         text.AppendLine(":remove");
         foreach (var file in plan.Files) text.AppendLine(CultureInfo.InvariantCulture, $"del /f /q \"{Escape(file)}\" 2>NUL");

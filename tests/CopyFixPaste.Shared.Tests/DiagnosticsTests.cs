@@ -22,7 +22,7 @@ public class DiagnosticsTests
 
             try { throw new InvalidOperationException("secret text"); }
             catch (InvalidOperationException ex) { Diagnostics.Error("test", ex); }
-            var log = File.ReadAllText(Diagnostics.LogFile!);
+            var log = DiagnosticsLogTests.Read();
             Assert.Contains("System.InvalidOperationException", log);
             Assert.Contains(nameof(Log_rotates_above_the_size_limit_and_errors_carry_a_stack_trace), log);
             Assert.DoesNotContain("secret text", log);
