@@ -42,9 +42,9 @@ public sealed class InstallationServiceTests : IDisposable
     {
         var exe = _temp.File($@"{folder}\CopyFixPaste.exe", "exe");
         _temp.File($@"{folder}\README.md", "# CopyFixPaste\n");
-        _temp.File($@"{folder}\LICENSE.txt", "MIT License");
+        _temp.File($@"{folder}\LICENSE.txt", TestSetup.License);
         _temp.File($@"{folder}\THIRD-PARTY-NOTICES.txt", "CopyFixPaste includes the following third-party software.");
-        foreach (var license in AppFiles.LicenseFiles) _temp.File($@"{folder}\licenses\{license}", "license");
+        foreach (var license in AppFiles.LicenseFiles) _temp.File($@"{folder}\licenses\{license}", TestSetup.License);
         if (withData)
         {
             _temp.File($@"{folder}\CopyFixPaste.settings.jsonc", "{ \"ConfigVersion\": 3 }");
@@ -87,7 +87,7 @@ public sealed class InstallationServiceTests : IDisposable
         var exe = Portable();
         var folder = Path.GetDirectoryName(exe)!;
 
-        var installed = _service.Install(exe, folder);
+        var installed = _service.Install(exe, folder).Exe;
 
         Assert.Equal(_paths.InstalledExe, installed);
         foreach (var name in new[] { "CopyFixPaste.exe", "README.md", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", @"licenses\Apache-2.0.txt",
@@ -116,7 +116,7 @@ public sealed class InstallationServiceTests : IDisposable
         var exe = Portable();
         new StartupRegistration(_registry.Root, exe).SetEnabled(true);
 
-        var installed = _service.Install(exe, Path.GetDirectoryName(exe)!);
+        var installed = _service.Install(exe, Path.GetDirectoryName(exe)!).Exe;
 
         Assert.True(new StartupRegistration(_registry.Root, installed).IsEnabled);
         Assert.False(new StartupRegistration(_registry.Root, exe).IsEnabled);
@@ -131,7 +131,7 @@ public sealed class InstallationServiceTests : IDisposable
         using (var approved = _registry.Root.CreateSubKey(StartupRegistration.ApprovedKey))
             approved.SetValue(StartupRegistration.ValueName, turnedOff, RegistryValueKind.Binary);
 
-        var installed = _service.Install(exe, Path.GetDirectoryName(exe)!);
+        var installed = _service.Install(exe, Path.GetDirectoryName(exe)!).Exe;
 
         var moved = new StartupRegistration(_registry.Root, installed);
         Assert.True(moved.PointsHere);
@@ -145,7 +145,7 @@ public sealed class InstallationServiceTests : IDisposable
     {
         var exe = Portable();
 
-        var installed = _service.Install(exe, Path.GetDirectoryName(exe)!);
+        var installed = _service.Install(exe, Path.GetDirectoryName(exe)!).Exe;
 
         Assert.False(new StartupRegistration(_registry.Root, installed).PointsHere);
     }
@@ -165,6 +165,20 @@ public sealed class InstallationServiceTests : IDisposable
         // Settings in the fallback folder are found by the installed copy there; nothing is copied.
         Assert.Single(_service.PlanInstall(Portable(@"Elsewhere\CopyFixPaste", withData: false), Path.Combine(_temp.Path, "fallback")),
             c => c.Target == _paths.InstalledExe);
+    }
+
+    [Fact]
+    public void Install_says_whether_the_settings_file_was_copied()
+    {
+        var exe = Portable();
+        var folder = Path.GetDirectoryName(exe)!;
+        Assert.True(_service.Install(exe, folder).SettingsCopied);
+        Assert.False(_service.Install(exe, folder).SettingsCopied); // the installed copy has its own now
+
+        // Only the statistics are there: the settings of this copy, if any, are in its backup.
+        File.Delete(Path.Combine(_paths.InstallFolder, "CopyFixPaste.settings.jsonc"));
+        File.Move(Path.Combine(folder, "CopyFixPaste.settings.jsonc"), Path.Combine(folder, "CopyFixPaste.settings.jsonc.bak"));
+        Assert.False(_service.Install(exe, folder).SettingsCopied);
     }
 
     [Fact]
@@ -255,6 +269,21 @@ public sealed class InstallationServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_with_the_name_of_a_data_file_is_not_planned()
+    {
+        var exe = Portable(@"Downloads", withData: false);
+        var data = Path.GetDirectoryName(exe)!;
+        _temp.File(@"Downloads\CopyFixPaste.stats.json\letter.txt", "the user's");
+        _temp.File(@"Downloads\CopyFixPaste.settings.jsonc.bak\letter.txt", "the user's");
+
+        var plan = _service.PlanRemoval(exe, data, deleteSettings: true);
+
+        Assert.DoesNotContain(Path.Combine(data, "CopyFixPaste.stats.json"), plan.Files);
+        Assert.DoesNotContain(Path.Combine(data, "CopyFixPaste.settings.jsonc.bak"), plan.Files);
+        Assert.Contains(Path.Combine(data, "CopyFixPaste.settings.jsonc"), plan.Files); // may still be written at exit
+    }
+
+    [Fact]
     public void A_foreign_log_and_update_folder_in_Downloads_are_not_planned()
     {
         // A portable copy run straight from Downloads keeps its data there, next to other programs' files.
@@ -304,7 +333,7 @@ public sealed class InstallationServiceTests : IDisposable
     public void Removing_registration_takes_only_what_points_to_this_copy()
     {
         var portable = Portable();
-        var installed = _service.Install(portable, Path.GetDirectoryName(portable)!);
+        var installed = _service.Install(portable, Path.GetDirectoryName(portable)!).Exe;
         new StartupRegistration(_registry.Root, installed).SetEnabled(true);
 
         // Deleting the portable copy leaves the installed one working.
@@ -354,7 +383,7 @@ public sealed class InstallationServiceTests : IDisposable
     public void After_an_update_the_entry_shows_the_new_version()
     {
         var portable = Portable();
-        var installed = _service.Install(portable, Path.GetDirectoryName(portable)!);
+        var installed = _service.Install(portable, Path.GetDirectoryName(portable)!).Exe;
         using (var key = _registry.Root.CreateSubKey(InstallationService.UninstallKey)) key.SetValue("DisplayVersion", "1.0");
 
         _service.RefreshRegistration(installed);
@@ -391,8 +420,9 @@ public sealed class CleanupScriptTests
         var removal = Lines.SkipWhile(line => line != ":remove").Skip(1).ToList();
         Assert.Equal(
         [
-            "del /f /q \"D:\\Users\\Jürgen\\Downloads\\CopyFixPaste\\CopyFixPaste.exe\" 2>NUL",
-            "del /f /q \"D:\\Users\\Jürgen\\Downloads\\CopyFixPaste\\100%% done\\README.md\" 2>NUL",
+            // A folder with a file's name is left alone: del would delete the files in it.
+            """if exist "D:\Users\Jürgen\Downloads\CopyFixPaste\CopyFixPaste.exe" if not exist "D:\Users\Jürgen\Downloads\CopyFixPaste\CopyFixPaste.exe\" del /f /q "D:\Users\Jürgen\Downloads\CopyFixPaste\CopyFixPaste.exe" 2>NUL""",
+            """if exist "D:\Users\Jürgen\Downloads\CopyFixPaste\100%% done\README.md" if not exist "D:\Users\Jürgen\Downloads\CopyFixPaste\100%% done\README.md\" del /f /q "D:\Users\Jürgen\Downloads\CopyFixPaste\100%% done\README.md" 2>NUL""",
             "rmdir \"D:\\Users\\Jürgen\\Downloads\\CopyFixPaste\\licenses\" 2>NUL",
             "rmdir \"D:\\Users\\Jürgen\\Downloads\\CopyFixPaste\" 2>NUL",
             "(goto) 2>NUL & del /f /q \"%~f0\"",
@@ -404,7 +434,8 @@ public sealed class CleanupScriptTests
     {
         var start = CleanupScript.StartInfo(@"D:\Users\Anna & Ben\AppData\Local\Temp\x.cmd");
 
-        Assert.Equal("cmd.exe", start.FileName);
+        // The full path: by name, Windows would first look in the folder of the exe and in the current one.
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "cmd.exe"), start.FileName);
         Assert.Equal("""/d /v:off /s /c ""D:\Users\Anna & Ben\AppData\Local\Temp\x.cmd"" """.TrimEnd(), start.Arguments);
         Assert.Empty(start.ArgumentList);
         Assert.False(start.UseShellExecute);
@@ -419,7 +450,7 @@ public sealed class CleanupScriptTests
         Assert.DoesNotContain("rd ", Script, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("*", Script, StringComparison.Ordinal);
         Assert.DoesNotContain("?", Script, StringComparison.Ordinal);
-        Assert.Equal(2, Lines.Count(line => line.StartsWith("del /f /q \"D:", StringComparison.Ordinal)));
+        Assert.Equal(2, Lines.Count(line => line.Contains(" del /f /q \"D:", StringComparison.Ordinal)));
     }
 }
 

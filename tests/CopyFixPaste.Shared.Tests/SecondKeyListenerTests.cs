@@ -18,8 +18,11 @@ public class SecondKeyListenerTests
             [new(ShortcutKey.P, ShortcutModifiers.None)] = "prompt",
             [new(ShortcutKey.P, ShortcutModifiers.Control)] = "ctrl-p",
         };
-        return new SecondKeyListener(_env, _clock).WaitAsync(TestChords.Parse("Ctrl+Shift+Alt+F"), keys, Timeout, ct);
+        return new SecondKeyListener(_env, _clock).WaitAsync(TestChords.Parse("Ctrl+Shift+Alt+F"), keys, Timeout, KeysReleased, ct);
     }
+
+    /// <summary>What whoever notes input next does; by default it is ready at once.</summary>
+    private Func<Task> KeysReleased { get; set; } = () => Task.CompletedTask;
 
     private bool Press(int key) => _env.OnKey!(key, true);
 
@@ -148,7 +151,47 @@ public class SecondKeyListenerTests
         Press(Esc);
         Release(Esc);
 
-        Assert.Equal(new(SecondKeyOutcome.Cancelled, UserClicked: true), await Soon(wait));
+        Assert.Equal(new(SecondKeyOutcome.Cancelled, UserActed: true), await Soon(wait));
+    }
+
+    [Fact]
+    public async Task Input_counts_until_the_next_watch_runs()
+    {
+        var watchRuns = new TaskCompletionSource();
+        var releasing = new TaskCompletionSource();
+        KeysReleased = () =>
+        {
+            releasing.SetResult();
+            return watchRuns.Task;
+        };
+        var wait = Start();
+        _env.Down = [Ctrl];
+        Press(P);
+        Release(P);
+        await releasing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(Press(Ctrl)); // held from the shortcut: only a repeat
+        Assert.False(Press(C)); // reaches the app
+        watchRuns.SetResult();
+
+        Assert.Equal(new(SecondKeyOutcome.Mode, "prompt", UserActed: true), await Soon(wait));
+        Assert.Null(_env.OnKey);
+    }
+
+    [Fact]
+    public async Task A_repeat_of_a_held_key_after_the_wait_does_not_count()
+    {
+        KeysReleased = () =>
+        {
+            Assert.False(Press(Ctrl));
+            return Task.CompletedTask;
+        };
+        var wait = Start();
+        _env.Down = [Ctrl];
+        Press(P);
+        Release(P);
+
+        Assert.Equal(new(SecondKeyOutcome.Mode, "prompt"), await Soon(wait));
     }
 
     [Fact]

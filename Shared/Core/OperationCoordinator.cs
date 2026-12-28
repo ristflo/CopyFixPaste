@@ -103,12 +103,16 @@ internal sealed class OperationCoordinator
             _ui.SetSecondKeyWait(false);
         }
 
+        // Clicks and typing from the copy on can move the caret, so pasting afterwards could put the text somewhere else.
+        bool paste = request.Source == CaptureSource.Selection && config.Capture.PasteResult && _paster is not null;
+        using var watch = paste ? new SelectionWatch(_paster!) : null;
+
         try
         {
             // The wait for a second key and the capture run at the same time, so the wait costs as little as possible.
             // The wait comes first: its time must not depend on how long the capture or the indicator take to start.
-            var choosing = WaitForSecondKey(request, config, ct);
-            var capturing = CaptureAsync(request, config, ct);
+            var choosing = WaitForSecondKey(request, config, watch, ct);
+            var capturing = CaptureAsync(request, config, watch, held: null, ct);
             SecondKeyChoice? choice = null;
             if (choosing is not null)
             {
@@ -125,14 +129,16 @@ internal sealed class OperationCoordinator
                     Show(new("Cancelled", NotificationKind.Info), notifyWindow);
                     return;
                 }
+                if (choice.UserActed) watch?.NoteInput();
                 request = request with { ModeId = choice.ModeId };
                 stage = "capture";
             }
 
             var capture = await capturing;
             // The shortcut's modifiers may stay down until the second key is pressed, longer than a capture waits for them.
+            // The second try copies only from the control the shortcut was pressed in.
             if (choice is not null && capture.Failure == CaptureFailure.KeysHeld && IsCurrent())
-                capture = await CaptureAsync(request, config, ct);
+                capture = await CaptureAsync(request, config, watch, held: capture, ct);
 
             notifyWindow = capture.SourceWindow;
             if (!IsCurrent()) return;
@@ -149,12 +155,8 @@ internal sealed class OperationCoordinator
             stage = "confirm";
             var mode = await ConfirmAndChooseModeAsync(request, capture, config, ReleaseWaitingIndicator, IsCurrent, ct);
             if (mode is null || !IsCurrent()) return;
+            watch?.QuestionsAnswered();
             var rewrite = new RewriteRequest(capture.Text!, mode.Prompt, config.Resolve(mode));
-
-            // Watch for clicks and typing while waiting: either can move the caret, so pasting afterwards
-            // could put the text somewhere else.
-            bool paste = request.Source == CaptureSource.Selection && config.Capture.PasteResult && _paster is not null;
-            using var watch = !paste ? null : choice?.UserClicked == true ? new ClickedWatch() : _paster!.BeginWatch();
 
             stage = "rewrite";
             Rewritten rewritten;
@@ -259,7 +261,7 @@ internal sealed class OperationCoordinator
     }
 
     /// <summary>Starts the wait for a second key, or returns null when this rewrite doesn't wait for one.</summary>
-    private Task<SecondKeyChoice>? WaitForSecondKey(OperationRequest request, AppConfig config, CancellationToken ct)
+    private Task<SecondKeyChoice>? WaitForSecondKey(OperationRequest request, AppConfig config, SelectionWatch? watch, CancellationToken ct)
     {
         var shortcuts = config.Shortcuts;
         if (_secondKeys is null || shortcuts.MainShortcutBehavior != MainShortcutBehavior.SecondKey ||
@@ -268,12 +270,15 @@ internal sealed class OperationCoordinator
             return null;
         }
         int wait = Math.Clamp(shortcuts.SecondKeyWaitMs, ShortcutSettings.MinSecondKeyWaitMs, ShortcutSettings.MaxSecondKeyWaitMs);
-        return _secondKeys.WaitAsync(trigger, config.SecondKeys(), TimeSpan.FromMilliseconds(wait), ct);
+        watch?.KeysTaken();
+        return _secondKeys.WaitAsync(trigger, config.SecondKeys(), TimeSpan.FromMilliseconds(wait),
+            () => watch?.KeysReleasedAsync(ct) ?? Task.CompletedTask, ct);
     }
 
-    private Task<CaptureResult> CaptureAsync(OperationRequest request, AppConfig config, CancellationToken ct) =>
+    private Task<CaptureResult> CaptureAsync(OperationRequest request, AppConfig config, SelectionWatch? watch, CaptureResult? held,
+        CancellationToken ct) =>
         request.Source == CaptureSource.Selection
-            ? _capture.CaptureSelectionAsync(request.Trigger, config.Capture, ct)
+            ? _capture.CaptureSelectionAsync(request.Trigger, config.Capture, () => watch?.BeforeCopyAsync(ct) ?? Task.CompletedTask, held, ct)
             : ReadCopiedTextAsync(ct);
 
     private async Task<CaptureResult> ReadCopiedTextAsync(CancellationToken ct)
@@ -419,7 +424,7 @@ internal sealed class OperationCoordinator
         _ui.LastResultChanged(true);
 
         // A click or key press while waiting already rules out pasting.
-        bool canPaste = watch is { UserActed: false };
+        bool canPaste = watch is { UserActed: false, Watching: true };
         var decision = await _ui.AskAboutLengthAsync(check, canPaste, ct);
         Diagnostics.Log("length", decision.ToString());
         if (!isCurrent()) return null;
@@ -483,6 +488,8 @@ internal sealed class OperationCoordinator
             PasteOutcome.Pasted => new("Rewritten", NotificationKind.Success),
             PasteOutcome.UserActed =>
                 Notification.ClipboardOnly($"Result copied, not pasted: you clicked or typed while waiting. Press {paste} to paste it."),
+            PasteOutcome.NotWatched =>
+                Notification.ClipboardOnly($"Result copied, not pasted: clicks and typing couldn't be checked, so the cursor may have moved. Press {paste} to paste it."),
             PasteOutcome.FocusChanged =>
                 Notification.ClipboardOnly($"Result copied, not pasted: the original window isn't in front. Press {paste} to paste it."),
             PasteOutcome.KeysHeld =>
@@ -535,14 +542,6 @@ internal sealed class OperationCoordinator
                 ui.SetNetworkWait(false);
             }
         }
-    }
-
-    /// <summary>The user clicked during the wait for a second key, which rules out pasting from the start.</summary>
-    private sealed class ClickedWatch : IPasteWatch
-    {
-        public bool UserActed => true;
-
-        public void Dispose() { }
     }
 
     private static void TryCancel(CancellationTokenSource? cts)

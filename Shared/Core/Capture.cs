@@ -31,8 +31,8 @@ internal sealed record CaptureResult(
 {
     public bool Success => Failure == CaptureFailure.None && Text is not null;
 
-    public static CaptureResult Fail(CaptureFailure failure, IntPtr window = default, bool elevationUnknown = false) =>
-        new(failure, SourceWindow: window, TargetElevationUnknown: elevationUnknown);
+    public static CaptureResult Fail(CaptureFailure failure, IntPtr window = default, bool elevationUnknown = false, IntPtr focus = default) =>
+        new(failure, SourceWindow: window, TargetElevationUnknown: elevationUnknown, SourceFocus: focus);
 
     public string FailureMessage => Failure switch
     {
@@ -57,5 +57,11 @@ internal sealed record CaptureResult(
 
 internal interface ISelectionCapture
 {
-    Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken cancellationToken);
+    /// <param name="beforeCopy">Awaited after the shortcut's keys are released and before the copy keystroke.</param>
+    /// <param name="held">
+    /// For a second try after <see cref="CaptureFailure.KeysHeld"/>, the result of the first: only its window and
+    /// control are copied from. The user pressed the shortcut there and may have gone somewhere else since.
+    /// </param>
+    Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, Func<Task> beforeCopy, CaptureResult? held,
+        CancellationToken cancellationToken);
 }

@@ -70,7 +70,8 @@ internal sealed class GeminiProvider(HttpClient http)
 
     /// <summary>
     /// generationConfig.thinkingConfig for a level, or null for Default (the model's own choice, as in 1.1).
-    /// Gemini 3 and later take "thinkingLevel"; "minimal" is their least thinking, since they can't switch it off.
+    /// Gemini 3 and later take "thinkingLevel" and can't switch thinking off, so Off asks for the least they accept:
+    /// "minimal", or "low" where that is refused (<see cref="RefusesMinimal"/>).
     /// Gemini 2.5 takes "thinkingBudget" in tokens, where 0 switches thinking off (2.5 Pro refuses that, and the
     /// request is then sent without it).
     /// </summary>
@@ -90,14 +91,29 @@ internal sealed class GeminiProvider(HttpClient http)
                 },
             };
         }
-        return new { thinkingLevel = thinking == ThinkingLevel.Off ? "minimal" : thinking.ToString().ToLowerInvariant() };
+        var level = thinking != ThinkingLevel.Off ? thinking.ToString().ToLowerInvariant() : RefusesMinimal(model) ? "low" : "minimal";
+        return new { thinkingLevel = level };
     }
 
-    private static bool IsGemini2(string model)
+    private static bool IsGemini2(string model) => Name(model).StartsWith("gemini-2", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The models whose least thinking is "low", from the table on aistudio.google.com/docs/thinking (December 2026):
+    /// Gemini 3.8 Flash, the Pro models of Gemini 3 and the gemini-4-… models. They answer "minimal" with an error, and
+    /// the request without a level that follows would use the model's own, higher default.
+    /// </summary>
+    private static bool RefusesMinimal(string model)
+    {
+        var name = Name(model).ToLowerInvariant();
+        return name == "gemini-3.8-flash" || name.StartsWith("gemini-4-", StringComparison.Ordinal) ||
+               name.StartsWith("gemini-3", StringComparison.Ordinal) && name.Contains("-pro", StringComparison.Ordinal);
+    }
+
+    /// <summary>The model ID without the optional "models/".</summary>
+    private static string Name(string model)
     {
         var m = model.Trim();
-        if (m.StartsWith("models/", StringComparison.Ordinal)) m = m["models/".Length..];
-        return m.StartsWith("gemini-2", StringComparison.OrdinalIgnoreCase);
+        return m.StartsWith("models/", StringComparison.Ordinal) ? m["models/".Length..] : m;
     }
 
     public async Task<ConnectionCheckResult> CheckAsync(string model, string apiKey, CancellationToken ct)
@@ -120,10 +136,5 @@ internal sealed class GeminiProvider(HttpClient http)
         }
     }
 
-    public static string ModelPath(string model)
-    {
-        var m = model.Trim();
-        if (m.StartsWith("models/", StringComparison.Ordinal)) m = m["models/".Length..];
-        return "models/" + Uri.EscapeDataString(m);
-    }
+    public static string ModelPath(string model) => "models/" + Uri.EscapeDataString(Name(model));
 }

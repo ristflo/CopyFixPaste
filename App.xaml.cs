@@ -536,6 +536,7 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     private bool OfferInstall(bool firstStart)
     {
         if (_store is null || _store.Current.Installation.AskedAt is not null) return false;
+        if (_store.RestoredFromBackup) return false; // not until they are saved; see InstallAndRestart
         var info = Info;
         if (info.IsInstalled || info.IsDevBuild) return false;
 
@@ -559,9 +560,17 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
     {
         if (_quitting) return;
         _quitting = true;
+        _updates?.Stop(); // first: closing Settings starts an update that waited for it
         // Exit, install, uninstall and updates never stop at "Discard your changes?".
         _settingsWindow?.CloseWithoutAsking();
         Shutdown();
+    }
+
+    /// <summary>Signing out or shutting down closes the windows too, without <see cref="Quit"/>.</summary>
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        if (!e.Cancel) _updates?.Stop();
     }
 
     // ---------------- Credential migration ----------------

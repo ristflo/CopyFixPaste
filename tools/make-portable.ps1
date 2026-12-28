@@ -9,6 +9,7 @@ param([switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'CopyFixPaste.csproj'
+. (Join-Path $PSScriptRoot 'package-checks.ps1')
 $rid = 'win-x64'
 
 [xml]$props = Get-Content (Join-Path $root 'Directory.Build.props')
@@ -29,7 +30,8 @@ $dist = Join-Path $root 'dist'
 $name = "CopyFixPaste-$version-$rid-portable"
 $stage = Join-Path $dist $name
 $publish = Join-Path $dist "publish-$rid"
-Remove-Item $stage, $publish -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Leftover $stage
+Remove-Leftover $publish
 
 # One exe with the .NET runtime inside. WPF's native DLLs are packed in too and unpacked on first start.
 # Trimming is off because WPF doesn't support it.
@@ -76,8 +78,15 @@ Copy-Item (Join-Path $runtimePkg 'THIRD-PARTY-NOTICES.TXT') (Join-Path $stage 'l
 
 $zip = Join-Path $dist "$name.zip"
 $checksum = "$zip.sha256"
-Remove-Item $zip, $checksum -Force -ErrorAction SilentlyContinue
+Assert-KnownLicenses $stage (Join-Path $root 'Shared\Services\Installation\AppFiles.cs')
+Remove-Leftover $zip
+Remove-Leftover $checksum
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+try { Assert-PackageEntries $zip }
+catch {
+    Remove-Item -LiteralPath $zip -Force # a package that failed its check must not lie around
+    throw
+}
 Remove-Item $publish -Recurse -Force
 
 # The format of sha256sum: the hash in lower case, two spaces, the file name. The updater reads the hash.

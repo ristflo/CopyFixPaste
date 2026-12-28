@@ -83,9 +83,9 @@ public class LocalModelProviderTests
 
         var messages = root.GetProperty("messages").EnumerateArray().ToArray();
         Assert.Equal(["system", "user"], messages.Select(m => m.GetProperty("role").GetString()));
-        Assert.Equal(PromptFormat.SystemPrompt(LevelPrompt), messages[0].GetProperty("content").GetString());
+        Assert.Equal(PromptFormat.For(LevelPrompt, Text).SystemPrompt, messages[0].GetProperty("content").GetString());
         Assert.DoesNotContain(Text, messages[0].GetProperty("content").GetString());
-        Assert.Equal(PromptFormat.UserMessage(Text), messages[1].GetProperty("content").GetString());
+        Assert.Equal(PromptFormat.For(LevelPrompt, Text).UserMessage, messages[1].GetProperty("content").GetString());
     }
 
     [Fact]
@@ -117,6 +117,78 @@ public class LocalModelProviderTests
         await Rewrite(server);
 
         Assert.Equal(["awake"], ChatModels(server));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, "{}", nameof(LlmFailure.ModelListFailed))]
+    [InlineData(HttpStatusCode.TooManyRequests, "{}", nameof(LlmFailure.ModelListFailed))]
+    [InlineData(HttpStatusCode.Unauthorized, "{}", nameof(LlmFailure.ModelListFailed))]
+    [InlineData(HttpStatusCode.Found, "", nameof(LlmFailure.ModelListFailed))]
+    [InlineData(HttpStatusCode.OK, "<html>", nameof(LlmFailure.ModelListFailed))]
+    [InlineData(HttpStatusCode.OK, """{"error":"busy"}""", nameof(LlmFailure.ModelListFailed))]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{}", nameof(LlmFailure.ModelLoading))]
+    public async Task Without_Ollama_s_running_list_no_installed_model_is_used(HttpStatusCode status, string body, string expected)
+    {
+        // Ollama's /v1/models names installed models too; a request for one that isn't running would load it.
+        var server = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/ps" => StubHandler.Json(status, body),
+            "/v1/models" => StubHandler.Json(HttpStatusCode.OK, """{"object":"list","data":[{"id":"asleep","owned_by":"library"}]}"""),
+            _ => StubHandler.Json(HttpStatusCode.OK, Chat("Fixed text")),
+        });
+
+        var result = await Rewrite(server);
+
+        Assert.Equal(Enum.Parse<LlmFailure>(expected), result.Failure);
+        Assert.Equal("/api/ps", Assert.Single(server.Requests).Uri.AbsolutePath);
+        Assert.Empty(await new ProviderRouter(new MemoryCredentialStore(), server).ListLocalModelsAsync(Url, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    public async Task A_server_without_Ollama_s_list_is_asked_for_the_OpenAI_one(HttpStatusCode status)
+    {
+        var server = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/v1/models" => StubHandler.Json(HttpStatusCode.OK, Models("qwen36")),
+            "/v1/chat/completions" => StubHandler.Json(HttpStatusCode.OK, Chat("Fixed text")),
+            _ => Status(status),
+        });
+
+        Assert.True((await Rewrite(server)).IsSuccess);
+        Assert.DoesNotContain(server.Requests, r => r.Uri.Query.Contains("autoload", StringComparison.Ordinal)); // only for a router
+    }
+
+    [Fact]
+    public async Task A_router_is_told_not_to_load_a_model_that_is_gone_by_now()
+    {
+        const string List = """{"data":[{"id":"first","status":{"value":"loaded"}},{"id":"second","status":{"value":"loaded"}},{"id":"asleep","status":{"value":"unloaded"}}]}""";
+        var server = Server(models: List, chat: _ => StubHandler.Json(HttpStatusCode.BadRequest,
+            """{"error":{"code":400,"message":"model is not loaded","type":"invalid_request_error"}}"""));
+
+        var result = await Rewrite(server);
+
+        Assert.Equal(LlmFailure.NoModelRunning, result.Failure);
+        Assert.Equal(["first", "second"], ChatModels(server));
+        Assert.All(ChatRequests(server), r => Assert.Equal("?autoload=false", r.Uri.Query));
+        var props = server.Requests.Where(r => r.Uri.Query.Contains("model=", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, props.Count);
+        Assert.All(props, r => Assert.EndsWith("&autoload=false", r.Uri.Query, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("vllm")]
+    [InlineData("llamacpp")]
+    public async Task A_cached_beginning_does_not_make_a_whole_prompt_look_cut(string owner)
+    {
+        var list = """{"object":"list","data":[{"id":"q","owned_by":"OWNER","max_model_len":4096}]}""".Replace("OWNER", owner);
+        var answer = Chat("Fixed text").TrimEnd('}') + ",\"usage\":{\"prompt_tokens\":2000,\"completion_tokens\":10,\"total_tokens\":2010," +
+                     "\"prompt_tokens_details\":{\"cached_tokens\":1800}}}";
+        var server = Server(models: list, chat: _ => StubHandler.Json(HttpStatusCode.OK, answer));
+
+        Assert.True((await Rewrite(server)).IsSuccess);
     }
 
     [Fact]

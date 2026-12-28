@@ -67,7 +67,7 @@ public sealed class StatisticsStoreTests : IDisposable
         await Settle(store);
 
         var day = Assert.Single(store.Totals()).Value;
-        int input = PromptFormat.SystemPrompt("Fix it.").Length + PromptFormat.UserMessage(record.Text).Length;
+        int input = PromptFormat.For("Fix it.", record.Text).SystemPrompt.Length + PromptFormat.For("Fix it.", record.Text).UserMessage.Length;
         Assert.Equal((input + 3) / 4, day.InputTokens);
         Assert.Equal(101, day.OutputTokens);
         Assert.Equal(1, day.TokensEstimated);
@@ -152,13 +152,50 @@ public sealed class StatisticsStoreTests : IDisposable
         store.Record(Ok(), true);
         await Settle(store);
 
-        await store.ResetTotalsAsync();
-        await store.PendingWrite;
+        Assert.True(await store.ResetTotalsAsync()); // written when it says so
 
         var reopened = Store();
         await reopened.LoadAsync();
         Assert.Empty(reopened.Totals());
         Assert.Single(reopened.Samples());
+    }
+
+    [Fact]
+    public async Task A_reset_that_could_not_be_written_says_so_and_is_written_later()
+    {
+        var store = Store();
+        store.Record(Ok(), true);
+        await Settle(store);
+        var obstacle = Directory.CreateDirectory(FilePath + ".tmp"); // the temporary file can't be created
+
+        Assert.False(await store.ResetTotalsAsync());
+        Assert.Empty(store.Totals());
+        var reopened = Store();
+        await reopened.LoadAsync();
+        Assert.Single(reopened.Totals()); // the counts are still in the file
+
+        obstacle.Delete();
+        store.Record(Ok(), true);
+        await store.PendingWrite;
+        reopened = Store();
+        await reopened.LoadAsync();
+        Assert.Equal(1, Assert.Single(reopened.Totals()).Value.Rewrites); // only the one after the reset
+    }
+
+    [Fact]
+    public async Task A_reset_after_the_file_could_not_be_read_is_not_reported_as_written()
+    {
+        var store = Store();
+        store.Record(Ok(), true);
+        await Settle(store);
+        using (File.Open(FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            store = Store();
+            await store.LoadAsync();
+        }
+        if (!OperatingSystem.IsWindows()) return; // elsewhere another handle doesn't lock the file
+
+        Assert.False(await store.ResetTotalsAsync());
     }
 
     [Fact]

@@ -32,6 +32,16 @@ internal static class VirtualKeys
     public static readonly IReadOnlyList<int> Modifiers = [0x10, 0x11, 0x12, 0x5B, 0x5C];
 }
 
+/// <summary>Notes the user's clicks and key presses until it is disposed.</summary>
+internal interface IInputWatch : IDisposable
+{
+    /// <summary>True once clicks and key presses are noted, false when they can't be.</summary>
+    Task<bool> Started { get; }
+
+    /// <summary>From now on, a key pressed in one of CopyFixPaste's own windows counts too.</summary>
+    void CountKeysInOwnWindows();
+}
+
 /// <summary>
 /// The parts of Windows that selection capture, paste-back and the input watch need, behind an interface
 /// so that their logic can be tested.
@@ -58,9 +68,10 @@ internal interface IInputEnvironment
     bool ActivateWindow(IntPtr window);
     /// <summary>
     /// Calls <paramref name="onUserInput"/> when the user presses a key or a mouse button (not mouse moves,
-    /// not the wheel, not injected input) until the returned object is disposed.
+    /// not the wheel, not injected input) until the returned object is disposed. Clicks on CopyFixPaste's own windows
+    /// don't count, and neither do keys pressed there before <see cref="IInputWatch.CountKeysInOwnWindows"/>.
     /// </summary>
-    IDisposable WatchUserInput(Action onUserInput);
+    IInputWatch WatchUserInput(Action onUserInput);
     /// <summary>
     /// Passes each key press (true) and release (false) of the user to <paramref name="onKey"/>, with its virtual-key
     /// code, before any app sees it; returning true keeps it from them. During a press, <see cref="AnyKeyDown"/> still

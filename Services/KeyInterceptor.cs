@@ -54,6 +54,12 @@ internal sealed class KeyInterceptor : IDisposable
             return;
         }
 
+        if (mouse == IntPtr.Zero)
+        {
+            Diagnostics.Log("second-key", "Mouse hook failed; the result will not be pasted.");
+            _onClick(); // a click would go unnoticed
+        }
+
         // The hook calls gave this thread a message queue, so the WM_QUIT that Dispose posts always arrives.
         while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
         UnhookWindowsHookEx(keyboard);

@@ -149,6 +149,8 @@ internal sealed class StatisticsChart : FrameworkElement
     {
         double width = ActualWidth, height = ActualHeight;
         if (width <= 0 || height <= 0) return;
+        // WPF sends no mouse events where nothing is drawn: this makes the space above and between the bars count.
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
         double pixel = 1 / VisualTreeHelper.GetDpi(this).DpiScaleX;
         Brush barFill = Colour("Accent"), barHover = Colour("ChartBarHover"), subtle = Colour("SubtleText");
         // Hairlines one device pixel wide at every scale.

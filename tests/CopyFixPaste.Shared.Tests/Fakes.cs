@@ -3,16 +3,23 @@ using System.Runtime.CompilerServices;
 using CopyFixPaste.Configuration;
 using CopyFixPaste.Core;
 using CopyFixPaste.Services;
+using CopyFixPaste.Services.Installation;
 
 namespace CopyFixPaste.Tests;
 
 internal static class TestSetup
 {
+    /// <summary>Counts as a license text of a CopyFixPaste package.</summary>
+    public const string License = "a license of the CopyFixPaste package";
+
     [ModuleInitializer]
     internal static void Init()
     {
         // Keep test diagnostics out of the app's data folder.
         Diagnostics.Initialize(Path.Combine(Path.GetTempPath(), "CopyFixPaste.Tests", "logs"));
+
+        // Test packages hold this short text in place of the real licenses.
+        foreach (var hashes in AppFiles.KnownLicenses.Values) hashes.Add(AppFiles.LicenseHash(System.Text.Encoding.UTF8.GetBytes(License)));
     }
 }
 
@@ -128,10 +135,24 @@ internal sealed class FakeEnvironment : IInputEnvironment
         return true;
     }
 
-    public IDisposable WatchUserInput(Action onUserInput)
+    /// <summary>Whether the watch can start; a task that doesn't complete is one that hangs.</summary>
+    public Task<bool> WatchStarts { get; set; } = Task.FromResult(true);
+    public int Watches { get; private set; }
+    public bool OwnWindowKeysCount { get; private set; }
+
+    public IInputWatch WatchUserInput(Action onUserInput)
     {
+        Watches++;
         UserInput = onUserInput;
-        return new Unsubscribe(() => UserInput = null);
+        OwnWindowKeysCount = false;
+        return new InputWatch(this);
+    }
+
+    private sealed class InputWatch(FakeEnvironment env) : IInputWatch
+    {
+        public Task<bool> Started => env.WatchStarts;
+        public void CountKeysInOwnWindows() => env.OwnWindowKeysCount = true;
+        public void Dispose() => env.UserInput = null;
     }
 
     // The keyboard taken for a second key
@@ -197,10 +218,13 @@ internal sealed class FakeCapture(Func<CaptureResult> result) : ISelectionCaptur
 {
     public int Calls { get; private set; }
 
-    public Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken cancellationToken)
+    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, Func<Task> beforeCopy,
+        CaptureResult? held, CancellationToken cancellationToken)
     {
         Calls++;
-        return Task.FromResult(result());
+        var captured = result();
+        if (captured.Failure != CaptureFailure.KeysHeld) await beforeCopy();
+        return captured;
     }
 }
 
@@ -210,10 +234,13 @@ internal sealed class FakeSecondKeys : ISecondKeyListener
     public TaskCompletionSource<SecondKeyChoice> Answer { get; } = new();
     public List<(HotkeyChord Trigger, IReadOnlyDictionary<HotkeyChord, string> Keys, TimeSpan Timeout)> Waits { get; } = [];
 
-    public Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout, CancellationToken ct)
+    public async Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout,
+        Func<Task> keysReleased, CancellationToken ct)
     {
         Waits.Add((trigger, keys, timeout));
-        return Answer.Task.WaitAsync(ct);
+        var choice = await Answer.Task.WaitAsync(ct);
+        await keysReleased();
+        return choice;
     }
 }
 
@@ -265,8 +292,11 @@ internal sealed class FakeUi : IOperationUi
     {
         ChooseCalls++;
         OfferedModes = modes;
+        WhileChoosing?.Invoke();
         return Task.FromResult(ModeChoice);
     }
+
+    public Action? WhileChoosing { get; set; }
 
     /// <summary>Runs while the length question is open, before it is answered: to model a click or key press then.</summary>
     public Action? WhileAskingAboutLength { get; set; }

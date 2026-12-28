@@ -770,6 +770,8 @@ public class StatisticsChartTests
 
         Assert.Equal(-1, chart.IndexAt(new Point(1, 100))); // in the axis gutter
         Assert.Equal(9, chart.IndexAt(new Point(399, 5))); // the top of the last slot, far above its bar
+        // The pointer must also reach the chart there: WPF skips an element where nothing is drawn.
+        Assert.NotNull(System.Windows.Media.VisualTreeHelper.HitTest(chart, new Point(399, 5)));
         int middle = chart.IndexAt(new Point(250, 190));
         Assert.InRange(middle, 4, 6);
 

@@ -50,16 +50,29 @@ public class ProviderHttpTests
         using var body = JsonDocument.Parse(request.Body);
         var system = body.RootElement.GetProperty("systemInstruction").GetProperty("parts")[0].GetProperty("text").GetString();
         var content = Assert.Single(body.RootElement.GetProperty("contents").EnumerateArray());
-        Assert.Equal(PromptFormat.SystemPrompt(LevelPrompt), system);
+        Assert.Equal(PromptFormat.For(LevelPrompt, Text).SystemPrompt, system);
         Assert.DoesNotContain(Text, system);
         Assert.Equal("user", content.GetProperty("role").GetString());
-        Assert.Equal(PromptFormat.UserMessage(Text), content.GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.Equal(PromptFormat.For(LevelPrompt, Text).UserMessage, content.GetProperty("parts")[0].GetProperty("text").GetString());
 
         Assert.Equal(GeminiKey, request.Headers["x-goog-api-key"]);
         Assert.DoesNotContain("key=", request.Uri.Query);
         Assert.DoesNotContain(GeminiKey, request.Uri.ToString());
         Assert.Contains("models/gemini-3.8-flash:generateContent", request.Uri.ToString());
         Assert.DoesNotContain(stub.Requests, r => r.Headers.Values.Any(v => v.Contains(AnthropicKey)) || r.Body.Contains(AnthropicKey));
+    }
+
+    [Fact]
+    public async Task Tags_of_the_text_itself_survive_an_unchanged_answer()
+    {
+        const string Xml = "<text>sample</text>";
+        var stub = new StubHandler(_ => StubHandler.Json(HttpStatusCode.OK, GeminiOk.Replace("Fixed text", Xml)));
+        var router = new ProviderRouter(BothKeys(), stub);
+
+        var result = await router.ProcessAsync(Request(ProviderIds.Gemini, "gemini-3.8-flash", text: Xml), Providers(ProviderIds.Gemini),
+            CancellationToken.None);
+
+        Assert.Equal(Xml, result.Text);
     }
 
     [Fact]
@@ -78,10 +91,10 @@ public class ProviderHttpTests
         using var body = JsonDocument.Parse(request.Body);
         var system = SystemText(body.RootElement.GetProperty("system"));
         var message = Assert.Single(body.RootElement.GetProperty("messages").EnumerateArray());
-        Assert.Equal(PromptFormat.SystemPrompt(LevelPrompt), system);
+        Assert.Equal(PromptFormat.For(LevelPrompt, Text).SystemPrompt, system);
         Assert.DoesNotContain(Text, system);
         Assert.Equal("user", message.GetProperty("role").GetString());
-        Assert.Equal(PromptFormat.UserMessage(Text), SystemText(message.GetProperty("content")));
+        Assert.Equal(PromptFormat.For(LevelPrompt, Text).UserMessage, SystemText(message.GetProperty("content")));
 
         // SDK 13.x sends the API key as a bearer token.
         Assert.Equal("Bearer " + AnthropicKey, request.Headers["authorization"]);
@@ -173,7 +186,11 @@ public class ProviderHttpTests
     [Theory]
     [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.Low), """{"thinkingLevel":"low"}""")]
     [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.High), """{"thinkingLevel":"high"}""")]
-    [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.Off), """{"thinkingLevel":"minimal"}""")]
+    [InlineData("gemini-3.8-flash", nameof(ThinkingLevel.Off), """{"thinkingLevel":"low"}""")]
+    [InlineData("models/gemini-3.8-flash", nameof(ThinkingLevel.Off), """{"thinkingLevel":"low"}""")]
+    [InlineData("gemini-3.1-pro-preview", nameof(ThinkingLevel.Off), """{"thinkingLevel":"low"}""")]
+    [InlineData("gemini-4-hydrogen", nameof(ThinkingLevel.Off), """{"thinkingLevel":"low"}""")]
+    [InlineData("gemini-3.6-flash", nameof(ThinkingLevel.Off), """{"thinkingLevel":"minimal"}""")]
     [InlineData("gemini-2.5-flash", nameof(ThinkingLevel.Off), """{"thinkingBudget":0}""")]
     [InlineData("models/gemini-2.5-pro", nameof(ThinkingLevel.Medium), """{"thinkingBudget":8192}""")]
     public async Task Gemini_thinking_levels_become_thinking_config(string model, string level, string expected)

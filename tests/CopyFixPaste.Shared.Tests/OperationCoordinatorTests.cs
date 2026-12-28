@@ -325,7 +325,7 @@ public class OperationCoordinatorTests
     public async Task A_click_during_the_wait_leaves_the_result_on_the_clipboard()
     {
         var (coordinator, keys, _, ui, env, _) = CreateWithSecondKey();
-        keys.Answer.SetResult(new(SecondKeyOutcome.DefaultMode, UserClicked: true));
+        keys.Answer.SetResult(new(SecondKeyOutcome.DefaultMode, UserActed: true));
 
         await coordinator.RunAsync(new OperationRequest(CaptureSource.Selection, Trigger: Trigger));
 

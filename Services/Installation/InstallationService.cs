@@ -23,6 +23,11 @@ internal sealed record InstallPaths(string InstallFolder, string StartMenuFolder
 /// <param name="Folders">Folders to remove without their contents, deepest first; a folder that isn't empty stays.</param>
 internal sealed record RemovalPlan(IReadOnlyList<string> Files, IReadOnlyList<string> Folders);
 
+/// <summary>What an install did.</summary>
+/// <param name="Exe">The installed exe.</param>
+/// <param name="SettingsCopied">The settings file was copied, so the one of the old copy is no longer needed.</param>
+internal sealed record InstallResult(string Exe, bool SettingsCopied);
+
 /// <summary>
 /// Installs CopyFixPaste for the current user, and removes an installed or a portable copy. It works only with the
 /// files <see cref="AppFiles"/> names and never deletes a folder with its contents: the portable copy may sit in
@@ -82,15 +87,16 @@ internal sealed class InstallationService(RegistryKey root, InstallPaths paths, 
 
     /// <summary>
     /// Copies the files, adds the Start-menu shortcut and the entry in Windows' installed apps, and moves Start with
-    /// Windows to the installed copy when it is on for this one. Returns the installed exe. The copy that ran this
-    /// stays where it is.
+    /// Windows to the installed copy when it is on for this one. The copy that ran this stays where it is.
     /// </summary>
-    public string Install(string exePath, string dataFolder)
+    public InstallResult Install(string exePath, string dataFolder)
     {
+        bool settingsCopied = false;
         foreach (var (source, target) in PlanInstall(exePath, dataFolder))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(source, target, overwrite: true);
+            settingsCopied |= Path.GetFileName(target) == ConfigFormat.FileName;
         }
 
         var installed = paths.InstalledExe;
@@ -98,7 +104,7 @@ internal sealed class InstallationService(RegistryKey root, InstallPaths paths, 
         Register(installed);
         // The entry moves to the installed copy, keeping a "turned off" made in Windows' Startup apps.
         if (new StartupRegistration(root, exePath).PointsHere) new StartupRegistration(root, installed).Retarget();
-        return installed;
+        return new InstallResult(installed, settingsCopied);
     }
 
     /// <summary>Writes the entry Windows lists under Settings > Apps > Installed apps.</summary>
@@ -158,7 +164,8 @@ internal sealed class InstallationService(RegistryKey root, InstallPaths paths, 
         }
         if (MayRemoveFolder(exeFolder)) folders.Add(exeFolder);
 
-        var distinctFiles = files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // The data files are listed whether they exist or not, so a folder with such a name must be left out.
+        var distinctFiles = files.Distinct(StringComparer.OrdinalIgnoreCase).Where(file => !Directory.Exists(file)).ToList();
         var distinctFolders = folders.Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(folder => folder.Length) // deeper folders first, so a parent can become empty
             .ToList();

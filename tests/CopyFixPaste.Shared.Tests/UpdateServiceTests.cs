@@ -181,6 +181,25 @@ public sealed class UpdateServiceTests : IDisposable
         Assert.Single(handler.Requests);
     }
 
+    private static string Unpack(string zip, string folder)
+    {
+        using var file = File.OpenRead(zip);
+        return UpdateService.Unpack(file, folder);
+    }
+
+    [Fact]
+    public void A_package_replaced_after_its_download_is_not_unpacked()
+    {
+        using var github = new FakeGitHub(_temp);
+        var zip = _temp.File("download.zip");
+        File.WriteAllBytes(zip, github.Package);
+        var folder = _temp.At("unpacked");
+
+        Assert.Contains("doesn't match", Assert.Throws<UpdateException>(() =>
+            UpdateService.VerifyAndUnpack(zip, new string('0', 64), folder)).Message);
+        Assert.False(Directory.Exists(folder));
+    }
+
     [Fact]
     public void Duplicate_package_files_are_refused_before_extraction()
     {
@@ -191,7 +210,7 @@ public sealed class UpdateServiceTests : IDisposable
             archive.CreateEntry(AppFiles.ExeName.ToLowerInvariant());
         }
         var folder = _temp.At("unpacked");
-        Assert.Contains("duplicate", Assert.Throws<UpdateException>(() => UpdateService.Unpack(zip, folder)).Message);
+        Assert.Contains("duplicate", Assert.Throws<UpdateException>(() => Unpack(zip, folder)).Message);
         Assert.False(Directory.Exists(folder));
     }
 
@@ -233,6 +252,7 @@ public sealed class UpdateServiceTests : IDisposable
         var folder = Path.Combine(_temp.Path, "updates", "CopyFixPaste-" + AppVersions.Display(github.Version));
         Assert.Equal(folder, update!.Folder);
         Assert.True(File.Exists(update.Exe));
+        Assert.Equal(Checksums.ToHex(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(update.Exe))), update.ExeSha256);
         Assert.Equal("# CopyFixPaste\nnew readme", File.ReadAllText(Path.Combine(folder, "README.md")));
         Assert.True(File.Exists(Path.Combine(folder, "licenses", "Apache-2.0.txt")));
         Assert.False(File.Exists(Path.Combine(folder, "unknown.dll")));
@@ -364,7 +384,7 @@ public sealed class UpdateServiceTests : IDisposable
     public void A_damaged_zip_or_one_without_the_exe_is_refused()
     {
         var damaged = _temp.File("damaged.zip", "not a zip");
-        Assert.Contains("not a valid zip", Assert.Throws<UpdateException>(() => UpdateService.Unpack(damaged, _temp.File("out1/x"))).Message);
+        Assert.Contains("not a valid zip", Assert.Throws<UpdateException>(() => Unpack(damaged, _temp.File("out1/x"))).Message);
 
         var empty = _temp.File("empty.zip");
         using (var archive = ZipFile.Open(empty, ZipArchiveMode.Create))
@@ -372,7 +392,7 @@ public sealed class UpdateServiceTests : IDisposable
             using var writer = new StreamWriter(archive.CreateEntry("README.md").Open(), Encoding.UTF8);
             writer.Write("# CopyFixPaste");
         }
-        Assert.Contains("no CopyFixPaste.exe", Assert.Throws<UpdateException>(() => UpdateService.Unpack(empty, Path.Combine(_temp.Path, "out2"))).Message);
+        Assert.Contains("no CopyFixPaste.exe", Assert.Throws<UpdateException>(() => Unpack(empty, Path.Combine(_temp.Path, "out2"))).Message);
     }
 }
 

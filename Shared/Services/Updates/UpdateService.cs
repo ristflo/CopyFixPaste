@@ -10,11 +10,15 @@ using CopyFixPaste.Services.Installation;
 namespace CopyFixPaste.Services.Updates;
 
 /// <summary>Why an update can't be installed. The message is for the user; the release page is the way out.</summary>
-internal sealed class UpdateException(string message, Exception? inner = null) : Exception(message, inner);
+internal class UpdateException(string message, Exception? inner = null) : Exception(message, inner);
+
+/// <summary>The previous exe could not be put back after a failed update. The message says how to do it by hand.</summary>
+internal sealed class RollbackException(string message, Exception? inner = null) : UpdateException(message, inner);
 
 /// <summary>A downloaded, verified and unpacked update, ready to swap in.</summary>
 /// <param name="Folder">updates\CopyFixPaste-&lt;version&gt; in the data folder, holding the package files.</param>
-internal sealed record PreparedUpdate(ReleaseInfo Release, string Folder)
+/// <param name="ExeSha256">The hash of the exe in the verified package. The swap can come hours later, and checks it again.</param>
+internal sealed record PreparedUpdate(ReleaseInfo Release, string Folder, string ExeSha256)
 {
     public string Exe => Path.Combine(Folder, AppFiles.ExeName);
 }
@@ -109,12 +113,12 @@ internal sealed class UpdateService : IDisposable
         if (actual != expected)
         {
             TryDelete(zip);
-            throw new UpdateException("The downloaded package doesn't match its checksum.");
+            throw new UpdateException(WrongChecksumMessage);
         }
 
         var folder = AppFiles.StagingFolder(dataFolder, release.DisplayVersion);
-        await Task.Run(() => Unpack(zip, folder), ct).ConfigureAwait(false);
-        var prepared = new PreparedUpdate(release, folder);
+        var exeHash = await Task.Run(() => VerifyAndUnpack(zip, expected, folder), ct).ConfigureAwait(false);
+        var prepared = new PreparedUpdate(release, folder, exeHash);
         CheckExe(prepared.Exe, release.Version);
         return prepared;
     }
@@ -152,6 +156,7 @@ internal sealed class UpdateService : IDisposable
         }
     }
 
+    private const string WrongChecksumMessage = "The downloaded package doesn't match its checksum.";
     private const string StalledMessage = "The download stalled. Nothing was installed.";
 
     /// <summary>
@@ -233,14 +238,26 @@ internal sealed class UpdateService : IDisposable
         or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
 
     /// <summary>
-    /// Unpacks the package files, and only those, by their known names: a zip entry can't write anywhere else, and
-    /// the updates folder holds nothing uninstall wouldn't know by name.
+    /// Checks the file on the disk and unpacks it while it stays open, so what is unpacked is what was checked. Returns
+    /// the hash of the exe.
     /// </summary>
-    public static void Unpack(string zip, string folder)
+    internal static string VerifyAndUnpack(string zip, string expectedSha256, string folder)
+    {
+        using var file = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (Checksums.ToHex(SHA256.HashData(file)) != expectedSha256) throw new UpdateException(WrongChecksumMessage);
+        file.Position = 0;
+        return Unpack(file, folder);
+    }
+
+    /// <summary>
+    /// Unpacks the package files, and only those, by their known names: a zip entry can't write anywhere else, and
+    /// the updates folder holds nothing uninstall wouldn't know by name. Returns the SHA-256 of the exe as unpacked.
+    /// </summary>
+    public static string Unpack(Stream zip, string folder)
     {
         try
         {
-            using var archive = ZipFile.OpenRead(zip);
+            using var archive = new ZipArchive(zip, ZipArchiveMode.Read, leaveOpen: true);
             var allowed = AppFiles.PackageDocuments().Prepend(AppFiles.ExeName)
                 .Select(name => name.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
@@ -253,7 +270,7 @@ internal sealed class UpdateService : IDisposable
                 if (entry.Length > remaining) throw new UpdateException("The unpacked package is too large.");
                 remaining -= entry.Length;
             }
-            if (!entries.ContainsKey(AppFiles.ExeName)) throw new UpdateException("The package has no CopyFixPaste.exe.");
+            if (!entries.TryGetValue(AppFiles.ExeName, out var exeEntry)) throw new UpdateException("The package has no CopyFixPaste.exe.");
 
             foreach (var name in AppFiles.PackageDocuments().Prepend(AppFiles.ExeName))
             {
@@ -262,6 +279,10 @@ internal sealed class UpdateService : IDisposable
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 entry.ExtractToFile(target, overwrite: true);
             }
+
+            // Hashed from the package, not from the unpacked file, which something else could have changed by now.
+            using var exe = exeEntry.Open();
+            return Checksums.ToHex(SHA256.HashData(exe));
         }
         catch (InvalidDataException ex)
         {

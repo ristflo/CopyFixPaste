@@ -96,9 +96,10 @@ internal static partial class ProviderParsers
                 }
             }
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            // Fall back to the status code.
+            // Not JSON, or a string in it that isn't valid Unicode: only the status code counts.
+            (googleStatus, invalidKey) = (null, false);
         }
 
         if (invalidKey || status == 401 || googleStatus == "UNAUTHENTICATED")

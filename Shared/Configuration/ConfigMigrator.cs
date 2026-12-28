@@ -72,6 +72,9 @@ internal static class ConfigMigrator
             Append(document, "ChangeNotices", context.Notices);
             document["ConfigVersion"] = version;
         }
+        // The step from 2 reads the key of a 1.1 file. In a file of a later format, edited or merged by hand, it is no
+        // setting: it would travel along as an unknown field, into every save and export.
+        foreach (var name in document.Select(property => property.Key).Where(AppConfig.IsLegacyKeyField).ToList()) document.Remove(name);
         return new MigrationResult(document, from, context.Notices, context.LegacyApiKey);
     }
 

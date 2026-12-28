@@ -112,7 +112,8 @@ internal sealed class StatisticsStore : IRewriteStatistics
         else
         {
             // What the model read: the system prompt with its framing and the wrapped text.
-            int input = PromptFormat.SystemPrompt(record.Prompt).Length + PromptFormat.UserMessage(record.Text).Length;
+            var format = PromptFormat.For(record.Prompt, record.Text);
+            int input = format.SystemPrompt.Length + format.UserMessage.Length;
             stats.InputTokens = TextCounts.EstimateTokens(input);
             stats.OutputTokens = TextCounts.EstimateTokens(output.Length);
             stats.TokensEstimated = 1;
@@ -140,16 +141,20 @@ internal sealed class StatisticsStore : IRewriteStatistics
         lock (_gate) return [.. _data.Samples];
     }
 
-    /// <summary>Clears the daily totals. The timing samples stay: the progress estimate needs them.</summary>
-    public async Task ResetTotalsAsync()
+    /// <summary>
+    /// Clears the daily totals and writes the file. The timing samples stay: the progress estimate needs them. False when
+    /// the file could not be written: the totals are then cleared in memory only and are back after a restart, unless a
+    /// later write works.
+    /// </summary>
+    public async Task<bool> ResetTotalsAsync()
     {
-        await LoadAsync();
+        await LoadAsync().ConfigureAwait(false);
         lock (_gate)
         {
             _data.Days.Clear();
             _dirty = true;
         }
-        ScheduleWrite();
+        return await Task.Run(WriteIfDirty).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -278,7 +283,8 @@ internal sealed class StatisticsStore : IRewriteStatistics
         }
     }
 
-    private void WriteIfDirty()
+    /// <summary>Writes what isn't written yet. False when something is left that could not be written.</summary>
+    private bool WriteIfDirty()
     {
         lock (_fileGate)
         {
@@ -286,7 +292,8 @@ internal sealed class StatisticsStore : IRewriteStatistics
             lock (_gate)
             {
                 _writeScheduled = false;
-                if (!_dirty || !_loaded || _readOnly) return;
+                if (!_dirty) return true;
+                if (!_loaded || _readOnly) return false;
                 json = JsonSerializer.Serialize(_data, Options);
                 _dirty = false;
             }
@@ -294,11 +301,13 @@ internal sealed class StatisticsStore : IRewriteStatistics
             try
             {
                 WriteAtomic(json);
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 lock (_gate) _dirty = true; // try again with the next record or on exit
                 Diagnostics.Log("statistics", $"not written ({ex.GetType().Name})");
+                return false;
             }
         }
     }

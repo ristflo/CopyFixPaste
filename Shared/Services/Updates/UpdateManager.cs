@@ -92,7 +92,9 @@ internal sealed class UpdateManager : IDisposable
     private Version? _questionVersion;
     /// <summary>The last check that was started, successful or not, so a failing check doesn't repeat at once.</summary>
     private DateTimeOffset? _lastAttempt;
-    private (PreparedUpdate Update, bool Automatic)? _pending;
+    private (PreparedUpdate Update, InstallStart Start)? _pending;
+    /// <summary>The app exits: a download ends, and nothing is swapped in or started any more.</summary>
+    private readonly CancellationTokenSource _stopping = new();
 
     /// <param name="cannotInstall">Why this copy can't replace itself (a development build, a folder it can't write), or null.</param>
     /// <param name="installFolder">The exe runs from the folder CopyFixPaste installed; elsewhere only its own documents are replaced.</param>
@@ -125,6 +127,17 @@ internal sealed class UpdateManager : IDisposable
 
     /// <summary>The question asked last and what was done with its answer; tests await it.</summary>
     internal Task Question { get; private set; } = Task.CompletedTask;
+
+    /// <summary>What an install waits for, besides a running rewrite.</summary>
+    private enum InstallStart
+    {
+        /// <summary>The user chose it in Settings: at once.</summary>
+        Now,
+        /// <summary>The user chose it in the question while Settings was open: when Settings closes.</summary>
+        AfterSettings,
+        /// <summary>Nobody chose it: when Settings closes, if "Install automatically" is still on then.</summary>
+        Automatic,
+    }
 
     private void Set(UpdateState state)
     {
@@ -163,7 +176,7 @@ internal sealed class UpdateManager : IDisposable
     {
         _timer?.Dispose();
         _timer = null;
-        if (!_store.Current.Updates.CheckAutomatically) return;
+        if (_stopping.IsCancellationRequested || !_store.Current.Updates.CheckAutomatically) return;
 
         var delay = DelayUntilNextCheck();
         var context = SynchronizationContext.Current;
@@ -242,7 +255,7 @@ internal sealed class UpdateManager : IDisposable
         Set(new UpdateState(UpdateStatus.Available, release));
         if (!manual && _store.Current.Updates.InstallAutomatically && _cannotInstall is null)
         {
-            await InstallAsync(automatic: true, ct);
+            await InstallAsync(InstallStart.Automatic, ct);
             return;
         }
         // One question at a time. An open one is replaced when it offers an older version, or when the check was
@@ -277,7 +290,7 @@ internal sealed class UpdateManager : IDisposable
                 case UpdateChoice.Install when _cannotInstall is null:
                     // With Settings open, the restart waits until it closes, as an automatic install does: a restart
                     // now would lose changes not saved there. Install now in Settings installs at once.
-                    await InstallAsync(automatic: _host.SettingsOpen);
+                    await InstallAsync(_host.SettingsOpen ? InstallStart.AfterSettings : InstallStart.Now, CancellationToken.None);
                     break;
                 case UpdateChoice.Skip:
                     Skip();
@@ -331,13 +344,14 @@ internal sealed class UpdateManager : IDisposable
     // ---------------- Install ----------------
 
     /// <summary>
-    /// Downloads, verifies and unpacks the available release, then swaps it in as soon as no rewrite runs (an
-    /// automatic install also waits for Settings to close). On any problem nothing is changed and the state says
-    /// to use the release page.
+    /// Downloads, verifies and unpacks the available release, then swaps it in as soon as no rewrite runs. On any
+    /// problem nothing is changed and the state says to use the release page.
     /// </summary>
-    public async Task InstallAsync(bool automatic = false, CancellationToken ct = default)
+    public Task InstallAsync(CancellationToken ct = default) => InstallAsync(InstallStart.Now, ct);
+
+    private async Task InstallAsync(InstallStart start, CancellationToken ct)
     {
-        if (State.Release is not { } release || IsWorking) return;
+        if (State.Release is not { } release || IsWorking || _stopping.IsCancellationRequested) return;
         if (_cannotInstall is not null)
         {
             Set(new UpdateState(UpdateStatus.Failed, release, $"{_cannotInstall} Download the new version from the release page."));
@@ -347,9 +361,15 @@ internal sealed class UpdateManager : IDisposable
         Set(new UpdateState(UpdateStatus.Downloading, release));
         try
         {
-            var prepared = await _service.PrepareAsync(release, _store.DataFolder, ct);
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(ct, _stopping.Token);
+            var prepared = await _service.PrepareAsync(release, _store.DataFolder, either.Token);
+            if (_stopping.IsCancellationRequested) return;
             Diagnostics.Log("update", $"version {release.DisplayVersion} downloaded and verified");
-            _pending = (prepared, automatic);
+            _pending = (prepared, start);
+        }
+        catch (Exception) when (_stopping.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex) when (ex is UpdateException or HttpRequestException or OperationCanceledException or IOException
                                        or UnauthorizedAccessException)
@@ -360,34 +380,59 @@ internal sealed class UpdateManager : IDisposable
             return;
         }
 
-        Set(new UpdateState(UpdateStatus.Waiting, release, WaitsForSettings: automatic && _host.SettingsOpen));
+        Set(new UpdateState(UpdateStatus.Waiting, release, WaitsForSettings: start != InstallStart.Now && _host.SettingsOpen));
         await InstallWhenIdleAsync(ct);
     }
 
-    /// <summary>Call when Settings closes: an automatic install waits for that.</summary>
+    /// <summary>
+    /// Call before the app closes its windows to exit, for whatever reason. An update that waits is dropped: closing
+    /// Settings would otherwise install it and start the app again. The next check offers it anew.
+    /// </summary>
+    public void Stop()
+    {
+        if (_stopping.IsCancellationRequested) return;
+        _pending = null;
+        _timer?.Dispose();
+        _timer = null;
+        _stopping.Cancel();
+        _question?.Cancel();
+    }
+
+    /// <summary>Call when Settings closes: an install can wait for that.</summary>
     public void OnSettingsClosed()
     {
         if (_pending is not null) _ = InstallWhenIdleAsync(CancellationToken.None);
     }
 
     /// <summary>
-    /// Install now for an automatic install that waits for Settings to close: the user asked for it, so it no longer
+    /// Install now for an install that waits for Settings to close: the user asked for it, so it no longer
     /// waits (only for a running rewrite). The app restarts; unsaved changes in Settings are lost.
     /// </summary>
     public Task InstallWaitingNow()
     {
         if (_pending is not { } pending) return Task.CompletedTask;
-        _pending = (pending.Update, Automatic: false);
+        _pending = (pending.Update, InstallStart.Now);
         Set(new UpdateState(UpdateStatus.Waiting, pending.Update.Release));
         return InstallWhenIdleAsync(CancellationToken.None);
     }
 
-    /// <summary>Waits while a rewrite runs, checking every 2 seconds only while an update is waiting.</summary>
+    /// <summary>
+    /// Waits while a rewrite runs, checking every 2 seconds only while an update is waiting. The swap follows its last
+    /// check without a wait between them, and takes the pending update away, so calling this again starts nothing twice.
+    /// </summary>
     private async Task InstallWhenIdleAsync(CancellationToken ct)
     {
         while (_pending is { } pending)
         {
-            bool forSettings = pending.Automatic && _host.SettingsOpen;
+            if (pending.Start == InstallStart.Automatic && !_host.SettingsOpen && !_store.Current.Updates.InstallAutomatically)
+            {
+                // Turned off since the download began. The user can still install it from the App tab.
+                Diagnostics.Log("update", "automatic installs were turned off; not installed");
+                _pending = null;
+                Set(new UpdateState(UpdateStatus.Available, pending.Update.Release));
+                return;
+            }
+            bool forSettings = pending.Start != InstallStart.Now && _host.SettingsOpen;
             if (State is { Status: UpdateStatus.Waiting } waiting && waiting.WaitsForSettings != forSettings)
                 Set(waiting with { WaitsForSettings = forSettings });
             if (forSettings) return; // OnSettingsClosed resumes
@@ -405,31 +450,43 @@ internal sealed class UpdateManager : IDisposable
         _pending = null;
         var release = update.Release;
         Set(new UpdateState(UpdateStatus.Installing, release));
+
+        IDisposable verified;
         try
         {
-            UpdateSwap.Apply(_exePath, update.Folder, _installFolder);
+            verified = UpdateSwap.Apply(_exePath, update.Folder, _installFolder, update.ExeSha256);
         }
         catch (Exception ex) when (ex is UpdateException or IOException or UnauthorizedAccessException)
         {
             Diagnostics.Error("update", ex);
-            // The rollback failed too: then "nothing was changed" would be wrong, and the message says what to do.
-            Set(new UpdateState(UpdateStatus.Failed, release, ex is UpdateException && !File.Exists(_exePath) ? ex.Message
-                : "The new version could not be put in place. Nothing was changed; download it from the release page."));
+            var reason = ex is UpdateException ? ex.Message : "The new version could not be put in place.";
+            Set(new UpdateState(UpdateStatus.Failed, release, ex is RollbackException ? ex.Message
+                : $"{reason} Nothing was changed; download it from the release page."));
             return;
         }
 
         try
         {
-            _host.StartProcess(_exePath, [Core.CommandLine.AfterUpdateArgument, _currentVersion,
-                Core.CommandLine.WaitPidArgument, Environment.ProcessId.ToString(CultureInfo.InvariantCulture)]);
+            using (verified) // nothing can change the exe between its check and its start
+            {
+                _host.StartProcess(_exePath, [Core.CommandLine.AfterUpdateArgument, _currentVersion,
+                    Core.CommandLine.WaitPidArgument, Environment.ProcessId.ToString(CultureInfo.InvariantCulture)]);
+            }
         }
         catch (Exception ex)
         {
             Diagnostics.Error("update", ex);
-            try { UpdateSwap.Undo(_exePath); }
-            catch (Exception undo) when (undo is IOException or UnauthorizedAccessException) { Diagnostics.Error("update-undo", undo); }
-            Set(new UpdateState(UpdateStatus.Failed, release,
-                "The new version could not be started, so the current one was kept. Download it from the release page."));
+            var message = "The new version could not be started, so the current one was kept. Download it from the release page.";
+            try
+            {
+                UpdateSwap.Undo(_exePath);
+            }
+            catch (RollbackException undo)
+            {
+                Diagnostics.Error("update-undo", undo);
+                message = undo.Message;
+            }
+            Set(new UpdateState(UpdateStatus.Failed, release, message));
             return;
         }
 
@@ -439,8 +496,7 @@ internal sealed class UpdateManager : IDisposable
 
     public void Dispose()
     {
-        _question?.Cancel();
-        _timer?.Dispose();
+        Stop();
         _service.Dispose();
     }
 }

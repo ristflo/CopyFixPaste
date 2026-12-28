@@ -54,7 +54,7 @@ internal partial class SettingsWindow
         var dialog = new SaveFileDialog
         {
             Title = "Export the saved settings (API keys are not included)",
-            FileName = ConfigFormat.FileName,
+            FileName = "CopyFixPaste.settings-export.jsonc", // not the name of the file in use, which can't be replaced
             Filter = FileFilter,
             DefaultExt = ".jsonc",
         };
@@ -66,6 +66,10 @@ internal partial class SettingsWindow
             ReadForm();
             ShowStatus($"Exported to {dialog.FileName}. API keys are not included." +
                        (HasUnsavedChanges() ? " Changes you haven't saved yet are not included either." : ""), StatusKind.Success);
+        }
+        catch (ExportRefusedException ex)
+        {
+            ShowStatus(ex.Message);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

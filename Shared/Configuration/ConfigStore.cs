@@ -22,6 +22,9 @@ internal sealed record LoadReport(
 internal sealed record ImportResult(AppConfig Config, IReadOnlyList<ChangeNotice> Notices, IReadOnlyList<string> Problems,
     string? LegacyApiKey = null, bool FromNewerVersion = false);
 
+/// <summary>An export to one of the files CopyFixPaste keeps its own settings in. The message is for the user.</summary>
+internal sealed class ExportRefusedException(string message) : IOException(message);
+
 /// <summary>
 /// Loads, migrates and saves the config file. Saves are atomic (temp file + replace, keeping a .bak copy), and
 /// <see cref="Current"/> is only replaced after the file was written. A damaged file is copied aside and the
@@ -64,18 +67,24 @@ internal sealed class ConfigStore
     public AppConfig Current { get; private set; } = AppConfig.CreateDefault();
 
     /// <summary>
-    /// True while Current did not come from reading FilePath: a restored backup, defaults after a failed or
-    /// missing read, or a newer version's file. App-made state is then kept in memory only; an explicit
+    /// True while Current is not what FilePath holds: a restored backup, defaults after a failed or missing read, a
+    /// new or migrated config that couldn't be written, or a newer version's file. App-made state is then kept in memory only; an explicit
     /// <see cref="Save"/> (Settings, an import, a first start) writes and clears it.
     /// </summary>
     public bool IsProvisional { get; private set; }
 
     /// <summary>
-    /// The settings in use are not in the file (a restored backup, or defaults after a failed or missing read), and
-    /// the user was told they are written when saved in Settings. Not for a newer version's file, which stays as it is
-    /// until a change is saved.
+    /// The settings in use are not in the file (a restored backup, defaults after a failed or missing read, or a failed
+    /// first write), and the user was told they are written when saved in Settings. Not for a newer version's file that
+    /// could be read, which stays as it is until a change is saved; but for one restored from the backup.
     /// </summary>
-    public bool WaitsForSave => IsProvisional && _newerVersion is null;
+    public bool WaitsForSave => IsProvisional && (_newerVersion is null || RestoredFromBackup);
+
+    /// <summary>
+    /// The settings in use came from the backup, because the file is missing, damaged or can't be opened. Until they are
+    /// saved, only the backup holds them: a copy of the file alone, as an install makes, would lose them.
+    /// </summary>
+    public bool RestoredFromBackup { get; private set; }
 
     /// <summary>The config file or its backup is on the disk.</summary>
     public bool FileOrBackupExists => File.Exists(FilePath) || File.Exists(BackupPath(FilePath));
@@ -89,10 +98,11 @@ internal sealed class ConfigStore
     public LoadReport Load()
     {
         var backup = BackupPath(FilePath);
+        RestoredFromBackup = false;
         if (!File.Exists(FilePath))
         {
             if (File.Exists(backup) && TryRead(backup, out var fromBackup) == ReadOutcome.Ok)
-                return Accept(fromBackup, "The settings file was missing; the previous saved version was restored.");
+                return Restore(fromBackup, "The settings file was missing; the previous saved version was restored.");
             return UseDefaults("The settings file was missing, so defaults are in use until you save.");
         }
 
@@ -104,7 +114,7 @@ internal sealed class ConfigStore
             // Locked by another program, or not accessible: not damaged, so no copy is made and nothing is written.
             if (File.Exists(backup) && TryRead(backup, out var previous) == ReadOutcome.Ok)
             {
-                return Accept(previous,
+                return Restore(previous,
                     "The settings file could not be opened. The previous saved version is used for now, and nothing is written until you save in Settings.");
             }
             return UseDefaults(
@@ -115,10 +125,16 @@ internal sealed class ConfigStore
         var kept = damagedCopy is null ? "A copy of the damaged file could not be made." : $"The damaged file was kept as {damagedCopy}.";
         if (File.Exists(backup) && TryRead(backup, out var restored) == ReadOutcome.Ok)
         {
-            return Accept(restored, $"The settings file could not be read. The previous saved version was restored. {kept}");
+            return Restore(restored, $"The settings file could not be read. The previous saved version was restored. {kept}");
         }
 
         return UseDefaults($"The settings file could not be read and no backup was available, so defaults are in use until you save. {kept}");
+    }
+
+    private LoadReport Restore(Read backup, string problem)
+    {
+        RestoredFromBackup = true;
+        return Accept(backup, problem);
     }
 
     /// <summary>Uses the defaults in memory, provisionally: nothing is written until an explicit save.</summary>
@@ -171,13 +187,16 @@ internal sealed class ConfigStore
         if (_newerVersion is { } version)
         {
             var copy = Path.Combine(DataFolder, $"CopyFixPaste.settings.v{version}.bak.jsonc");
-            if (File.Exists(FilePath) && !File.Exists(copy)) File.Copy(FilePath, copy);
+            // After a recovery, the newer version's settings are in the backup, which the write below replaces.
+            var source = RestoredFromBackup ? BackupPath(FilePath) : FilePath;
+            if (File.Exists(source) && !File.Exists(copy)) File.Copy(source, copy);
             _newerVersion = null;
         }
 
         WriteAtomic(FilePath, ConfigFormat.Serialize(config, _programPath));
         Current = config;
         IsProvisional = false;
+        RestoredFromBackup = false;
     }
 
     /// <summary>
@@ -207,14 +226,51 @@ internal sealed class ConfigStore
     }
 
     /// <summary>
-    /// Writes the saved config with its header, for another machine or a backup: without the program path and without
-    /// this computer's state (<see cref="AppConfig.ClearMachineState"/>).
+    /// Writes the saved config with its header, for another machine or a backup: without the program path, this
+    /// computer's state (<see cref="AppConfig.ClearMachineState"/>) and any API key. A file that is already there is
+    /// replaced only once the new one is complete. Throws <see cref="ExportRefusedException"/> for the settings file in
+    /// use and its copies: an export would replace them without the backups <see cref="Save"/> makes.
     /// </summary>
     public void ExportTo(string path)
     {
+        path = Path.GetFullPath(path);
+        if (IsOwnSettingsFile(path))
+            throw new ExportRefusedException("CopyFixPaste keeps its own settings in this file. Choose another name or folder for the export.");
+
         var export = Current.Clone();
         export.ClearMachineState();
-        File.WriteAllText(path, ConfigFormat.Serialize(export, programPath: null), Utf8);
+        if (export.Extra is { } extra)
+        {
+            foreach (var name in extra.Keys.Where(AppConfig.IsLegacyKeyField).ToList()) extra.Remove(name);
+        }
+
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            WriteNew(temp, ConfigFormat.Serialize(export, programPath: null), FileMode.CreateNew);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The settings file, its backup, or a copy kept of a damaged or newer file. Compared by name: a folder reached
+    /// through a link has another name, and is not recognised.
+    /// </summary>
+    private bool IsOwnSettingsFile(string fullPath)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(Path.GetDirectoryName(fullPath), Path.GetDirectoryName(Path.GetFullPath(FilePath)), comparison)) return false;
+        var name = Path.GetFileName(fullPath);
+        var live = Path.GetFileName(FilePath);
+        return name.Equals(live, comparison) || name.Equals(BackupPath(live), comparison) || name.Equals(live + ".tmp", comparison) ||
+               name.StartsWith("CopyFixPaste.settings.damaged-", comparison) ||
+               name.StartsWith("CopyFixPaste.settings.v", comparison) && name.EndsWith(".bak.jsonc", comparison);
     }
 
     /// <summary>
@@ -327,6 +383,9 @@ internal sealed class ConfigStore
         return new LoadReport(true, migration.Notices, problem ?? saveProblem);
     }
 
+    /// <summary>
+    /// The first write of a new or migrated config: null, or why it failed. The config then stays in use, provisionally.
+    /// </summary>
     private string? TrySave(AppConfig config)
     {
         try
@@ -337,7 +396,9 @@ internal sealed class ConfigStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Diagnostics.Error("settings-save", ex);
-            return $"The settings could not be saved to {FilePath} ({ex.GetType().Name}). They apply until CopyFixPaste exits.";
+            IsProvisional = true; // so nothing the app keeps writes them later, and Settings offers Save
+            return $"The settings could not be saved to {FilePath} ({ex.GetType().Name}). They apply until CopyFixPaste exits, " +
+                   "or save them in Settings.";
         }
     }
 
@@ -347,16 +408,19 @@ internal sealed class ConfigStore
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".tmp";
-        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var writer = new StreamWriter(stream, Utf8))
-        {
-            writer.Write(text);
-            writer.Flush();
-            stream.Flush(flushToDisk: true);
-        }
-
+        WriteNew(temp, text, FileMode.Create);
         if (File.Exists(file)) File.Replace(temp, file, BackupPath(file), ignoreMetadataErrors: true);
         else File.Move(temp, file);
+    }
+
+    /// <summary>Writes a temporary file and waits until it is on the disk, so what replaces a file is complete.</summary>
+    private static void WriteNew(string file, string text, FileMode mode)
+    {
+        using var stream = new FileStream(file, mode, FileAccess.Write, FileShare.None);
+        using var writer = new StreamWriter(stream, Utf8);
+        writer.Write(text);
+        writer.Flush();
+        stream.Flush(flushToDisk: true);
     }
 
     /// <summary>

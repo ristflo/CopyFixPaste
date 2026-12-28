@@ -43,6 +43,7 @@ internal static class HelpTexts
         ["Modes[*].Model"] = "Default uses the provider's model on the Providers tab. Pick another ID or type any ID the provider accepts.",
         ["Modes[*].Thinking"] = "How much the model may think before it answers. More thinking takes longer. Default sends what " +
                                 "CopyFixPaste 1.1 sent: no thinking setting for the APIs and CLIs, thinking off for a local model. " +
+                                "Off asks for the least the model accepts, since some can't switch thinking off. " +
                                 "Levels the provider can't use are greyed out.",
         ["Modes[*].ExpectedLength"] = "With \"About the same\", a result much shorter or longer than your text is not pasted until you " +
                                       "confirm it, since the model may have stopped early. Use \"Any length\" for modes that summarise or expand.",
@@ -152,7 +153,8 @@ internal static class HelpTexts
         ["Settings.Path"] = "The settings file. It lives next to CopyFixPaste.exe, or in %LOCALAPPDATA%\\CopyFixPaste when that folder is " +
                             "not writable.",
         ["Settings.OpenFolder"] = "Shows the settings file in File Explorer.",
-        ["Settings.Export"] = "Saves a copy of the saved settings, for a backup or another computer. API keys are not included.",
+        ["Settings.Export"] = "Saves a copy of the saved settings, for a backup or another computer. API keys are not included. " +
+                              "The file CopyFixPaste itself uses and its backups can't be chosen.",
         ["Settings.Import"] = "Loads a settings file, also one of CopyFixPaste 1.1, into this window. Nothing changes until you save. " +
                               "API keys are not imported.",
         ["Settings.Reset"] = "Loads the default settings into this window. Nothing changes until you save.",

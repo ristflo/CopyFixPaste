@@ -15,7 +15,14 @@ internal sealed class LocalModelProvider(HttpClient http)
     private enum ServerKind { Ollama, OpenAiCompatible }
 
     /// <param name="ListBody">The answer to the list request, which can also hold each model's context size.</param>
-    private sealed record RunningModels(ServerKind Kind, IReadOnlyList<string> Ids, string ListBody);
+    /// <param name="IsRouter">
+    /// llama.cpp in router mode, which loads a model a request names. The list may be out of date by then, so requests that
+    /// name a model say "autoload=false": the router refuses them when the model is gone.
+    /// </param>
+    private sealed record RunningModels(ServerKind Kind, IReadOnlyList<string> Ids, string ListBody, bool IsRouter = false);
+
+    /// <summary>The running models, at least one, or why there are none to use.</summary>
+    private sealed record Discovery(RunningModels? Running, LlmResult? Failure = null);
 
     /// <summary>Context sizes asked from the server, per server and model, for the rest of the session. 0 means unknown.</summary>
     private readonly ConcurrentDictionary<(string Root, string Model), int> _contextSizes = new();
@@ -26,21 +33,24 @@ internal sealed class LocalModelProvider(HttpClient http)
     /// </summary>
     private readonly ConcurrentDictionary<(string Root, string Model, ThinkingLevel Level), bool> _thinkingRefused = new();
 
+    /// <summary>Tells a llama.cpp router not to load the model a request names.</summary>
+    private const string NoAutoload = "autoload=false";
+
     private const string LongerThanContext = "the text is longer than the model's context";
 
     /// <summary>
     /// Sends the rewrite to a running model: the preferred one, else the first. A model that can't chat (400, 404, 501)
     /// passes it on to the next running model, which must fit the text too: the pre-flight checked only the first.
     /// </summary>
-    public async Task<LlmResult> ProcessAsync(RewriteRequest request, string serverUrl, CancellationToken ct)
+    public async Task<LlmResult> ProcessAsync(RewriteRequest request, PromptFormat format, string serverUrl, CancellationToken ct)
     {
         if (!TryGetRoot(serverUrl, out var root)) return LlmResult.Fail(LlmFailure.NotConfigured, "invalid server URL");
 
-        var running = await FindRunningAsync(root, ct);
-        if (running is null || running.Ids.Count == 0) return LlmResult.Fail(LlmFailure.NoModelRunning, Display(root));
+        var (running, failure) = await FindRunningAsync(root, ct);
+        if (running is null) return failure!;
 
-        var systemPrompt = PromptFormat.SystemPrompt(request.Prompt);
-        var userMessage = PromptFormat.UserMessage(request.Text);
+        var (systemPrompt, userMessage) = (format.SystemPrompt, format.UserMessage);
+        var chat = new Uri(root, "v1/chat/completions" + (running.IsRouter ? "?" + NoAutoload : ""));
         var thinking = request.Setup.Thinking;
         int inputCharacters = systemPrompt.Length + userMessage.Length;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -48,7 +58,7 @@ internal sealed class LocalModelProvider(HttpClient http)
         try
         {
             string model = "";
-            bool tooSmall = false;
+            bool tooSmall = false, gone = false;
             foreach (var candidate in InOrderOfUse(running, request.Setup.Model))
             {
                 // Discovery can return a different first model or context size than preflight saw.
@@ -65,7 +75,7 @@ internal sealed class LocalModelProvider(HttpClient http)
                 bool plain = _thinkingRefused.ContainsKey(thinkingKey);
                 while (true)
                 {
-                    using var response = await http.PostAsJsonAsync(new Uri(root, "v1/chat/completions"),
+                    using var response = await http.PostAsJsonAsync(chat,
                         ChatRequest(running.Kind, model, systemPrompt, userMessage, thinking, plain), timeout.Token);
                     if (response.StatusCode == HttpStatusCode.BadRequest)
                     {
@@ -81,6 +91,7 @@ internal sealed class LocalModelProvider(HttpClient http)
                             Diagnostics.Log("local", $"{model} refused thinking {thinking}; sent without a thinking setting");
                             continue;
                         }
+                        if (running.IsRouter && ProviderParsers.IsNotLoaded(error)) gone = true; // unloaded since it was listed
                         break; // not a chat model (an embedding model, for example): try the next one that is running
                     }
                     if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented) break;
@@ -88,10 +99,12 @@ internal sealed class LocalModelProvider(HttpClient http)
                         return LlmResult.Fail(LlmFailure.ModelLoading, Display(root));
 
                     var body = await response.Content.ReadAsStringAsync(timeout.Token);
-                    return ProviderParsers.ParseChatCompletion((int)response.StatusCode, body, inputCharacters, context);
+                    return ProviderParsers.ParseChatCompletion((int)response.StatusCode, body, inputCharacters, context,
+                        cacheIsExtra: running.Kind == ServerKind.Ollama);
                 }
             }
-            return tooSmall ? LlmResult.Fail(LlmFailure.Incomplete, LongerThanContext) : LlmResult.Fail(LlmFailure.ModelNotUsable, model);
+            if (tooSmall) return LlmResult.Fail(LlmFailure.Incomplete, LongerThanContext);
+            return gone ? LlmResult.Fail(LlmFailure.NoModelRunning, Display(root)) : LlmResult.Fail(LlmFailure.ModelNotUsable, model);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -111,8 +124,8 @@ internal sealed class LocalModelProvider(HttpClient http)
     public async Task<ContextLimit?> GetContextLimitAsync(string serverUrl, string? preferredModel, CancellationToken ct)
     {
         if (!TryGetRoot(serverUrl, out var root)) return null;
-        var running = await FindRunningAsync(root, ct);
-        if (running is null || running.Ids.Count == 0) return null;
+        var (running, _) = await FindRunningAsync(root, ct);
+        if (running is null) return null;
 
         var model = InOrderOfUse(running, preferredModel).First();
         return await ContextForAsync(running, root, model, ct) is { } n ? new ContextLimit(model, Tokens: n) : null;
@@ -127,10 +140,10 @@ internal sealed class LocalModelProvider(HttpClient http)
         int? listed = running.Kind == ServerKind.Ollama
             ? ProviderParsers.OllamaContextLength(running.ListBody, model)
             : ProviderParsers.OpenAiMaxModelLength(running.ListBody, model);
-        return listed ?? await CachedContextSizeAsync(root, model, running.Kind, ct);
+        return listed ?? await CachedContextSizeAsync(root, model, running, ct);
     }
 
-    private async Task<int?> CachedContextSizeAsync(Uri root, string model, ServerKind kind, CancellationToken ct)
+    private async Task<int?> CachedContextSizeAsync(Uri root, string model, RunningModels running, CancellationToken ct)
     {
         var key = (root.ToString(), model);
         if (_contextSizes.TryGetValue(key, out int cached)) return cached > 0 ? cached : null;
@@ -139,15 +152,15 @@ internal sealed class LocalModelProvider(HttpClient http)
         timeout.CancelAfter(ProviderDeadlines.LocalDiscovery);
         try
         {
-            int? size = kind == ServerKind.Ollama
+            var modelProps = new Uri(root, "props?model=" + Uri.EscapeDataString(model) + (running.IsRouter ? "&" + NoAutoload : ""));
+            int? size = running.Kind == ServerKind.Ollama
                 // What Ollama loads (num_ctx, else its default), not the model's maximum. num_ctx is never sent:
                 // that would reload the model.
                 ? await ReadAsync(await http.PostAsJsonAsync(new Uri(root, "api/show"), new { model }, timeout.Token),
                     ProviderParsers.OllamaLoadedContext, timeout.Token)
                 : await ReadAsync(await http.GetAsync(new Uri(root, "props"), timeout.Token), ProviderParsers.LlamaCppContextLength, timeout.Token)
                   // A llama.cpp router serves several models and answers /props per model.
-                  ?? await ReadAsync(await http.GetAsync(new Uri(root, "props?model=" + Uri.EscapeDataString(model)), timeout.Token),
-                      ProviderParsers.LlamaCppContextLength, timeout.Token);
+                  ?? await ReadAsync(await http.GetAsync(modelProps, timeout.Token), ProviderParsers.LlamaCppContextLength, timeout.Token);
             _contextSizes[key] = size ?? 0; // 0: the server doesn't say; don't ask again this session
             return size;
         }
@@ -173,9 +186,8 @@ internal sealed class LocalModelProvider(HttpClient http)
     {
         if (!TryGetRoot(serverUrl, out var root)) return new(false, "The server URL is not valid.");
 
-        var running = await FindRunningAsync(root, ct);
-        if (running is null || running.Ids.Count == 0)
-            return new(false, LlmResult.Fail(LlmFailure.NoModelRunning, Display(root)).UserMessage);
+        var (running, failure) = await FindRunningAsync(root, ct);
+        if (running is null) return new(false, failure!.UserMessage);
 
         return new(true, $"Running: {string.Join(", ", running.Ids)}. CopyFixPaste will use {InOrderOfUse(running, preferredModel).First()}.");
     }
@@ -184,38 +196,58 @@ internal sealed class LocalModelProvider(HttpClient http)
     public async Task<IReadOnlyList<string>> ListRunningAsync(string serverUrl, CancellationToken ct)
     {
         if (!TryGetRoot(serverUrl, out var root)) return [];
-        return (await FindRunningAsync(root, ct))?.Ids ?? [];
+        return (await FindRunningAsync(root, ct)).Running?.Ids ?? [];
     }
 
-    /// <summary>Asks the server which models are in memory. Null means the server did not answer.</summary>
-    private async Task<RunningModels?> FindRunningAsync(Uri root, CancellationToken ct)
+    /// <summary>
+    /// Asks the server which models are in memory. Ollama's own list comes first: its /v1/models names every installed
+    /// model, and a request for one that isn't running would load it. So /v1/models is asked only when the server says
+    /// that it has no /api/ps, as llama.cpp and vLLM do; any other answer than a list ends the search.
+    /// </summary>
+    private async Task<Discovery> FindRunningAsync(Uri root, CancellationToken ct)
     {
+        var none = new Discovery(null, LlmResult.Fail(LlmFailure.NoModelRunning, Display(root)));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(ProviderDeadlines.LocalDiscovery);
         try
         {
-            // Ask Ollama's own list first: its /v1/models names every installed model, loaded or not.
             using (var ps = await http.GetAsync(new Uri(root, "api/ps"), timeout.Token))
             {
-                if (ps.StatusCode == HttpStatusCode.OK)
+                if (ps.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented))
                 {
+                    if (ps.StatusCode != HttpStatusCode.OK) return ListFailed(ps.StatusCode);
                     var body = await ps.Content.ReadAsStringAsync(timeout.Token);
-                    if (ProviderParsers.OllamaRunningModels(body) is { } names) return new RunningModels(ServerKind.Ollama, names, body);
+                    if (ProviderParsers.OllamaRunningModels(body) is not { } names) return ListFailed(ps.StatusCode);
+                    return names.Count > 0 ? new(new RunningModels(ServerKind.Ollama, names, body)) : none;
                 }
             }
 
             using var models = await http.GetAsync(new Uri(root, "v1/models"), timeout.Token);
-            if (!models.IsSuccessStatusCode) return null;
+            if (!models.IsSuccessStatusCode) return ListFailed(models.StatusCode);
             var list = await models.Content.ReadAsStringAsync(timeout.Token);
-            return ProviderParsers.OpenAiRunningModels(list) is { } ids ? new RunningModels(ServerKind.OpenAiCompatible, ids, list) : null;
+            if (ProviderParsers.OpenAiRunningModels(list) is not { } ids) return ListFailed(models.StatusCode);
+            return ids.Count > 0
+                ? new(new RunningModels(ServerKind.OpenAiCompatible, ids, list, ProviderParsers.IsLlamaCppRouter(list)))
+                : none;
         }
         catch (HttpRequestException)
         {
-            return null;
+            return none;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return null;
+            return none;
+        }
+
+        Discovery ListFailed(HttpStatusCode status)
+        {
+            Diagnostics.Log("local", $"no list of running models: HTTP {(int)status}");
+            return new(null, status switch
+            {
+                HttpStatusCode.ServiceUnavailable => LlmResult.Fail(LlmFailure.ModelLoading, Display(root)), // llama.cpp and vLLM as they start
+                HttpStatusCode.OK => LlmResult.Fail(LlmFailure.ModelListFailed, "unexpected answer"),
+                _ => LlmResult.Fail(LlmFailure.ModelListFailed, $"HTTP {(int)status}"),
+            });
         }
     }
 

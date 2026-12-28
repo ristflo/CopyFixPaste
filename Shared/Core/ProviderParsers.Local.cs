@@ -8,7 +8,7 @@ internal static partial class ProviderParsers
 
     /// <summary>
     /// The models Ollama has in memory, from <c>GET /api/ps</c>. Returns null when the body is not
-    /// Ollama's answer, so the caller can try the OpenAI-compatible list instead.
+    /// Ollama's answer.
     /// </summary>
     public static IReadOnlyList<string>? OllamaRunningModels(string body) => ModelIds(body, "models", "name");
 
@@ -17,6 +17,25 @@ internal static partial class ProviderParsers
     /// router mode also lists models it has not loaded; those carry a status other than "loaded".
     /// </summary>
     public static IReadOnlyList<string>? OpenAiRunningModels(string body) => ModelIds(body, "data", "id");
+
+    /// <summary>True for the <c>GET /v1/models</c> of a llama.cpp router: only it gives its models a status.</summary>
+    public static bool IsLlamaCppRouter(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array &&
+                   data.EnumerateArray().Any(model => model.ValueKind == JsonValueKind.Object &&
+                       model.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Object && status.TryGetProperty("value", out _));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>True when a llama.cpp router refuses a request with "autoload=false" because the model isn't loaded.</summary>
+    public static bool IsNotLoaded(string body) => body.Contains("model is not loaded", StringComparison.OrdinalIgnoreCase);
 
     private static List<string>? ModelIds(string body, string listName, string idName)
     {
@@ -66,13 +85,17 @@ internal static partial class ProviderParsers
     /// estimate, checked only above 3,000 characters). Real tokenizers give about four characters per token for English,
     /// so a whole prompt never comes out that small.</item>
     /// </list>
-    /// The reported prompt counts the tokens a server took from its cache, too ("prompt_tokens_details.cached_tokens",
-    /// or llama.cpp's "timings.cache_n"): Ollama reports only the tokens it evaluated, so a prompt that repeats a
-    /// cached beginning would otherwise look cut.
+    /// Servers count tokens taken from their cache ("prompt_tokens_details.cached_tokens", or llama.cpp's
+    /// "timings.cache_n") in two ways. llama.cpp and vLLM count them in "prompt_tokens", as OpenAI does; adding them again
+    /// would make a prompt with a cached beginning look as if it had filled the context. Ollama may report only the tokens
+    /// it evaluated (<paramref name="cacheIsExtra"/>), so there they are added. The check for a prompt that is too small
+    /// always adds them: it then errs on the side of accepting.
     /// </summary>
     /// <param name="inputCharacters">The length of the system prompt plus the user message as sent.</param>
     /// <param name="contextTokens">The context of the model that answered, when known.</param>
-    public static LlmResult ParseChatCompletion(int status, string body, int inputCharacters = 0, int? contextTokens = null)
+    /// <param name="cacheIsExtra">Tokens from the cache are not in "prompt_tokens".</param>
+    public static LlmResult ParseChatCompletion(int status, string body, int inputCharacters = 0, int? contextTokens = null,
+        bool cacheIsExtra = false)
     {
         if (status != 200) return FromStatus(status);
 
@@ -92,11 +115,12 @@ internal static partial class ProviderParsers
             {
                 return LlmResult.Fail(LlmFailure.Incomplete, SawPartOfText);
             }
-            if (PromptTokens(root) is { } promptTokens and > 0)
+            var (prompt, cached) = PromptTokens(root);
+            if (prompt + cached > 0)
             {
-                if (contextTokens is { } context && promptTokens >= context * 9L / 10)
+                if (contextTokens is { } context && prompt + (cacheIsExtra ? cached : 0) >= context * 9L / 10)
                     return LlmResult.Fail(LlmFailure.Incomplete, SawPartOfText);
-                if (inputCharacters > MinimumCharactersForPromptCheck && promptTokens < inputCharacters / 6)
+                if (inputCharacters > MinimumCharactersForPromptCheck && prompt + cached < inputCharacters / 6)
                     return LlmResult.Fail(LlmFailure.Incomplete, SawPartOfText);
             }
 
@@ -122,16 +146,16 @@ internal static partial class ProviderParsers
         }
     }
 
-    /// <summary>The prompt's tokens, those taken from the server's cache included; null when the response has no usage.</summary>
-    private static long? PromptTokens(JsonElement root)
+    /// <summary>"prompt_tokens" and the tokens taken from the server's cache; zeros when the response has no usage.</summary>
+    private static (long Prompt, long Cached) PromptTokens(JsonElement root)
     {
         if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object || Count(usage, "prompt_tokens") is not { } prompt)
-            return null;
+            return (0, 0);
         long? cached = usage.TryGetProperty("prompt_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object
             ? Count(details, "cached_tokens")
             : null;
         cached ??= root.TryGetProperty("timings", out var timings) && timings.ValueKind == JsonValueKind.Object ? Count(timings, "cache_n") : null;
-        return prompt + (cached ?? 0);
+        return (prompt, cached ?? 0);
     }
 
     /// <summary>"usage": {"prompt_tokens", "completion_tokens"} of an OpenAI-compatible response (Ollama, llama.cpp, vLLM).</summary>

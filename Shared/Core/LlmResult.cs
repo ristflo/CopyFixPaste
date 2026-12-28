@@ -22,6 +22,8 @@ internal enum LlmFailure
     CliFailed,
     /// <summary>The local server does not answer, or it has no model in memory.</summary>
     NoModelRunning,
+    /// <summary>The local server answered, but not with the list of its running models.</summary>
+    ModelListFailed,
     /// <summary>The local server is still loading its model.</summary>
     ModelLoading,
     /// <summary>The local server rejected the chat request for every running model.</summary>
@@ -70,6 +72,7 @@ internal sealed record LlmResult(string? Text, LlmFailure Failure, string? Detai
         LlmFailure.CliNotLoggedIn => $"{Detail ?? "The CLI"} needs a sign-in. Run {CliCommand()} once in a terminal and sign in.",
         LlmFailure.CliFailed => $"The CLI failed{Suffix()}.",
         LlmFailure.NoModelRunning => $"No model is running{At()}. Start one and try again.",
+        LlmFailure.ModelListFailed => $"The local server didn't say which models are running{Suffix()}, so nothing was sent. Check its URL and its log.",
         LlmFailure.ModelLoading => $"The model{At()} is still loading. Try again shortly.",
         LlmFailure.ModelNotUsable => $"The running model{Suffix()} can't rewrite text. Load a chat model and try again.",
         _ => "Provider error",

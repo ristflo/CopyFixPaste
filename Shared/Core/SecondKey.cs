@@ -11,8 +11,11 @@ internal enum SecondKeyOutcome
 }
 
 /// <param name="ModeId">The chosen mode, for <see cref="SecondKeyOutcome.Mode"/>.</param>
-/// <param name="UserClicked">The user clicked meanwhile, which can move the caret, so the result must not be pasted.</param>
-internal sealed record SecondKeyChoice(SecondKeyOutcome Outcome, string? ModeId = null, bool UserClicked = false);
+/// <param name="UserActed">
+/// The user clicked meanwhile, or typed after the keys were given back. Either can move the caret, so the result must not
+/// be pasted.
+/// </param>
+internal sealed record SecondKeyChoice(SecondKeyOutcome Outcome, string? ModeId = null, bool UserActed = false);
 
 internal interface ISecondKeyListener
 {
@@ -20,7 +23,12 @@ internal interface ISecondKeyListener
     /// Waits at most <paramref name="timeout"/> for a key of <paramref name="keys"/> (second key to mode ID), for
     /// <paramref name="trigger"/> again or for Esc.
     /// </summary>
-    Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout, CancellationToken ct);
+    /// <param name="keysReleased">
+    /// Awaited once the keys reach the app again. Clicks and typing are noted until it completes, so that whoever notes
+    /// them next can start without a gap.
+    /// </param>
+    Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout,
+        Func<Task> keysReleased, CancellationToken ct);
 }
 
 /// <summary>
@@ -36,18 +44,23 @@ internal sealed class SecondKeyListener(IInputEnvironment env, TimeProvider? tim
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     public async Task<SecondKeyChoice> WaitAsync(HotkeyChord trigger, IReadOnlyDictionary<HotkeyChord, string> keys, TimeSpan timeout,
-        CancellationToken ct)
+        Func<Task> keysReleased, CancellationToken ct)
     {
         var timeUp = Task.Delay(timeout, _time, ct); // the time counts from the shortcut on
         var wait = new Wait(env, trigger, keys);
         using var interception = env.InterceptKeys(wait.OnKey, wait.OnClick);
-        if (interception is null) return new(SecondKeyOutcome.DefaultMode); // no second key can arrive
+        if (interception is null)
+        {
+            await keysReleased();
+            return new(SecondKeyOutcome.DefaultMode); // no second key can arrive
+        }
 
         await Task.WhenAny(wait.Decided, timeUp);
         ct.ThrowIfCancellationRequested();
         // A key that is already down when the time runs out still counts: Ctrl of Ctrl+P, say.
         await Task.WhenAny(wait.ReleasedAsync(), Task.Delay(ReleaseTimeout, _time, ct));
         ct.ThrowIfCancellationRequested();
+        await keysReleased();
         return wait.Choice;
     }
 
@@ -59,7 +72,7 @@ internal sealed class SecondKeyListener(IInputEnvironment env, TimeProvider? tim
         private readonly TaskCompletionSource _decided = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private SecondKeyChoice? _choice;
-        private bool _ending, _clicked;
+        private bool _ending, _acted;
 
         public Task Decided => _decided.Task;
 
@@ -67,7 +80,7 @@ internal sealed class SecondKeyListener(IInputEnvironment env, TimeProvider? tim
         {
             get
             {
-                lock (_gate) return (_choice ?? new(SecondKeyOutcome.DefaultMode)) with { UserClicked = _clicked };
+                lock (_gate) return (_choice ?? new(SecondKeyOutcome.DefaultMode)) with { UserActed = _acted };
             }
         }
 
@@ -84,7 +97,7 @@ internal sealed class SecondKeyListener(IInputEnvironment env, TimeProvider? tim
 
         public void OnClick()
         {
-            lock (_gate) _clicked = true;
+            lock (_gate) _acted = true;
         }
 
         /// <summary>Returns true to keep the key from the app.</summary>
@@ -92,7 +105,12 @@ internal sealed class SecondKeyListener(IInputEnvironment env, TimeProvider? tim
         {
             lock (_gate)
             {
-                if (_released.Task.IsCompleted) return false;
+                if (_released.Task.IsCompleted)
+                {
+                    // It reaches the app. A key still held from the shortcut only repeats.
+                    if (down && !env.AnyKeyDown([virtualKey])) _acted = true;
+                    return false;
+                }
                 if (!down)
                 {
                     // A key that went down before the wait was seen by Windows, so its release must be as well.

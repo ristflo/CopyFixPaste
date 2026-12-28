@@ -47,10 +47,10 @@ internal sealed class ProviderRouter : ITextProvider
     {
         try
         {
-            var result = await SendAsync(request, PromptFormat.SystemPrompt(request.Prompt), PromptFormat.UserMessage(request.Text),
-                providers, ct);
+            var format = PromptFormat.For(request);
+            var result = await SendAsync(request, format, providers, ct);
             if (!result.IsSuccess) return result;
-            var unwrapped = ProviderParsers.NonEmpty(PromptFormat.Unwrap(result.Text!));
+            var unwrapped = ProviderParsers.NonEmpty(format.Unwrap(result.Text!));
             return unwrapped.IsSuccess ? unwrapped with { Usage = result.Usage } : unwrapped;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -64,14 +64,14 @@ internal sealed class ProviderRouter : ITextProvider
         }
     }
 
-    private async Task<LlmResult> SendAsync(RewriteRequest request, string systemPrompt, string userMessage, ProviderSettings providers,
-        CancellationToken ct)
+    private async Task<LlmResult> SendAsync(RewriteRequest request, PromptFormat format, ProviderSettings providers, CancellationToken ct)
     {
+        var (systemPrompt, userMessage) = (format.SystemPrompt, format.UserMessage);
         var setup = request.Setup;
         switch (setup.Provider)
         {
             case ProviderIds.Local:
-                return await _local.ProcessAsync(request, providers.Local.Url, ct);
+                return await _local.ProcessAsync(request, format, providers.Local.Url, ct);
             case ProviderIds.Gemini:
             {
                 var key = _credentials.Get(CredentialIds.Gemini);
@@ -101,6 +101,7 @@ internal sealed class ProviderRouter : ITextProvider
     public async Task<ContextLimit?> GetContextLimitAsync(RewriteRequest request, ProviderSettings providers, CancellationToken ct)
     {
         var setup = request.Setup;
+        var format = PromptFormat.For(request);
         try
         {
             return setup.Provider switch
@@ -116,7 +117,7 @@ internal sealed class ProviderRouter : ITextProvider
                     : new ContextLimit("the Claude CLI's default model", Tokens: 200_000, MaxOutputTokens: ClaudeCliProvider.MaxOutputTokens),
                 ProviderIds.AntigravityCli => new ContextLimit(setup.Model.Length > 0 ? setup.Model : "the Antigravity CLI",
                     Characters: AntigravityCliProvider.MaxPromptLength - AntigravityCliProvider.EscapeOverhead(
-                        AntigravityCliProvider.Prompt(PromptFormat.SystemPrompt(request.Prompt), PromptFormat.UserMessage(request.Text)))),
+                        AntigravityCliProvider.Prompt(format.SystemPrompt, format.UserMessage))),
                 _ => null,
             };
         }

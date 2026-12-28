@@ -151,6 +151,14 @@ public class ProviderParserTests
         Assert.Equal(Enum.Parse<LlmFailure>(expected), ProviderParsers.ParseAnthropic(stop, ["partial"]).Failure);
     }
 
+    [Theory]
+    [InlineData("""{"error":{"status":"\uD800"}}""")]
+    [InlineData("""{"error":{"status":"UNAUTHENTICATED","details":[{"reason":"\uD800"}]}}""")]
+    public void A_google_error_with_an_invalid_string_falls_back_to_the_status_code(string body)
+    {
+        Assert.Equal(LlmFailure.RateLimited, ProviderParsers.ParseGoogleError(429, body).Failure);
+    }
+
     [Fact]
     public void Text_that_looks_like_an_old_error_string_is_still_text()
     {
@@ -207,6 +215,20 @@ public class ProviderParserTests
         var r = ProviderParsers.ParseChatCompletion(200, body, inputCharacters: 18_000);
 
         Assert.True(r.IsSuccess, r.Failure.ToString());
+    }
+
+    [Theory]
+    [InlineData(2000, 1800, false, false)] // llama.cpp and vLLM: the cached tokens are among the 2,000
+    [InlineData(3800, 1800, false, true)]
+    [InlineData(2000, 1800, true, true)]   // Ollama: they come on top
+    public void Cached_tokens_are_not_counted_twice_against_the_context(int promptTokens, int cached, bool cacheIsExtra, bool cut)
+    {
+        var body = Chat(Ok).TrimEnd('}') + ",\"usage\":{\"prompt_tokens\":" + promptTokens + ",\"completion_tokens\":10," +
+                   "\"prompt_tokens_details\":{\"cached_tokens\":" + cached + "}}}";
+
+        var r = ProviderParsers.ParseChatCompletion(200, body, inputCharacters: 6000, contextTokens: 4096, cacheIsExtra);
+
+        Assert.Equal(cut ? LlmFailure.Incomplete : LlmFailure.None, r.Failure);
     }
 
     [Theory]

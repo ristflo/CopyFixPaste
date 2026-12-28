@@ -96,8 +96,8 @@ internal partial class SettingsWindow
 
         try
         {
-            await store.ResetTotalsAsync();
-            ShowStatus("Statistics were reset.", StatusKind.Success);
+            if (await store.ResetTotalsAsync()) ShowStatus("Statistics were reset.", StatusKind.Success);
+            else ShowStatus("The counts are cleared for now, but the statistics file could not be written. They may be back after a restart.");
         }
         catch (Exception ex)
         {

@@ -34,7 +34,8 @@ public class SelectionAccessTests
     private readonly FakeTime _time = new();
 
     private Task<CaptureResult> CaptureAsync(CaptureSettings? settings = null) =>
-        new PortalSelectionCapture(_keys, _clipboard, _time).CaptureSelectionAsync(null, settings ?? new CaptureSettings(), CancellationToken.None);
+        new PortalSelectionCapture(_keys, _clipboard, _time).CaptureSelectionAsync(null, settings ?? new CaptureSettings(), () => Task.CompletedTask, null,
+            CancellationToken.None);
 
     [Fact]
     public async Task The_text_copied_after_the_keystroke_is_captured()

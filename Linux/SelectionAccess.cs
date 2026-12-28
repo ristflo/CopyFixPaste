@@ -27,10 +27,13 @@ internal sealed class PortalSelectionCapture(IDesktopKeys keys, IClipboardGatewa
     private readonly CaptureTimings _timings = new();
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
-    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken cancellationToken)
+    /// <remarks><paramref name="held"/> means nothing here: the wait for a second key, which leads to a second try, is Windows only.</remarks>
+    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, Func<Task> beforeCopy,
+        CaptureResult? held, CancellationToken cancellationToken)
     {
         if (!await keys.WaitForReleaseAsync(_timings.KeyReleaseTimeout, cancellationToken)) return CaptureResult.Fail(CaptureFailure.KeysHeld);
         await Task.Delay(AfterRelease, _time, cancellationToken);
+        await beforeCopy();
 
         uint before = clipboard.SequenceNumber;
         if (!await keys.SendCopyAsync(settings.KeystrokeStyle)) return CaptureResult.Fail(CaptureFailure.InputBlocked);
@@ -83,6 +86,9 @@ internal sealed class PortalResultPaster(IDesktopKeys keys) : IResultPaster
     private sealed class NoWatch : IPasteWatch
     {
         public bool UserActed => false;
+        public bool Watching => true; // as far as this app can: see above
+        public Task Started => Task.CompletedTask;
+        public void QuestionsAnswered() { }
         public void Dispose() { }
     }
 }

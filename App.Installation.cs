@@ -22,17 +22,23 @@ internal partial class App
 
     /// <summary>
     /// Copies this copy to the install folder, registers it, offers to delete this copy, starts the installed one and
-    /// exits. Returns false when installing failed; this copy then keeps running.
+    /// exits. Returns false when installing failed or can't be done now; this copy then keeps running.
     /// </summary>
     private bool InstallAndRestart(bool openSettings)
     {
         var oldFolder = ExeFolder();
         var dataFolder = _store!.DataFolder;
-        bool settingsMove = _installation.PlanInstall(_exePath, dataFolder)
-            .Any(copy => Path.GetFileName(copy.Target) == ConfigFormat.FileName);
+        if (_store.RestoredFromBackup)
+        {
+            // An install copies the settings file, not its backup, and the old copy may be deleted afterwards.
+            AppDialogs.Show("Save your settings first",
+                "The settings file could not be read, so CopyFixPaste uses the previous saved version of your settings. " +
+                "Open Settings, check them and choose Save. Then install CopyFixPaste.");
+            return false;
+        }
         _statistics?.Flush(); // the statistics file is copied with the settings
 
-        string installed;
+        InstallResult installed;
         try
         {
             installed = _installation.Install(_exePath, dataFolder);
@@ -51,7 +57,7 @@ internal partial class App
             // The settings go only when they were copied; the API keys stay, the installed copy uses them.
             try
             {
-                StartCleanup(_installation.PlanRemoval(_exePath, dataFolder, deleteSettings: settingsMove));
+                StartCleanup(_installation.PlanRemoval(_exePath, dataFolder, deleteSettings: installed.SettingsCopied));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
@@ -63,7 +69,7 @@ internal partial class App
         {
             List<string> arguments = [CommandLine.WaitPidArgument, Environment.ProcessId.ToString(CultureInfo.InvariantCulture)];
             if (openSettings) arguments.Add(CommandLine.SettingsArgument);
-            StartProcess(installed, arguments);
+            StartProcess(installed.Exe, arguments);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

@@ -83,8 +83,19 @@ internal static class ReleaseParser
         return new ReleaseInfo(version, tag, page, Text(root, "body"), package, checksum);
     }
 
-    private static string Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+    private static string Text(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String) return "";
+        try
+        {
+            return value.GetString() ?? "";
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Half of a surrogate pair (a lone \uD800) is valid JSON, but no text.
+            throw new JsonException($"'{name}' of the release is not valid text.", ex);
+        }
+    }
 
     private static bool Flag(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;

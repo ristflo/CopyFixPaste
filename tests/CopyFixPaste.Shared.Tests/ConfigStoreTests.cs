@@ -503,6 +503,159 @@ public sealed class ConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_migration_that_could_not_be_written_waits_for_an_explicit_save()
+    {
+        const string Old = """{ "ConfigVersion": 3, "Shortcuts": {} }""";
+        File.WriteAllText(FilePath, Old);
+        var obstacle = Directory.CreateDirectory(FilePath + ".tmp"); // the temporary file can't be created
+        var store = Store();
+
+        Assert.NotNull(store.Load().Problem);
+        Assert.True(store.WaitsForSave);
+
+        obstacle.Delete();
+        Assert.False(store.SaveState(c => c.Updates.SkippedVersion = "9.9"));
+        Assert.Equal(Old, File.ReadAllText(FilePath));
+
+        store.Save(store.Current.Clone());
+        Assert.False(store.WaitsForSave);
+        Assert.Contains("\"9.9\"", File.ReadAllText(FilePath));
+    }
+
+    [Fact]
+    public void Defaults_that_could_not_be_written_wait_for_an_explicit_save()
+    {
+        Directory.CreateDirectory(FilePath + ".tmp");
+        var store = Store();
+
+        Assert.NotNull(store.CreateNew().Problem);
+        Assert.True(store.WaitsForSave);
+    }
+
+    [Theory]
+    [InlineData("ApiKey")]
+    [InlineData("apikey")]
+    [InlineData("APIKEY")]
+    public void A_key_left_in_a_file_of_the_current_format_is_never_written_again(string name)
+    {
+        var source = Path.Combine(_dir, "mixed.jsonc");
+        var text = "{ \"ConfigVersion\": 4, \"" + name + "\": \"MARKER\", \"Future\": 1 }";
+        File.WriteAllText(source, text);
+        File.WriteAllText(FilePath, text);
+        var export = Path.Combine(_dir, "export.jsonc");
+        var store = Store();
+
+        store.Load();
+        Assert.Null(store.Current.LegacyApiKey); // never used as a credential
+        store.ExportTo(export);
+        AssertNoKey(export);
+        store.Save(store.Current.Clone());
+        AssertNoKey(FilePath);
+
+        var imported = store.ImportFrom(source);
+        Assert.Null(imported.LegacyApiKey);
+        store.Save(imported.Config);
+        AssertNoKey(FilePath);
+        Assert.Equal(text, File.ReadAllText(source));
+
+        static void AssertNoKey(string file)
+        {
+            var written = File.ReadAllText(file);
+            Assert.DoesNotContain("MARKER", written, StringComparison.Ordinal);
+            Assert.Contains("\"Future\": 1", written, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_key_among_the_unknown_fields_in_memory_is_not_exported()
+    {
+        var store = Store();
+        store.CreateNew();
+        store.Current.Extra = new() { ["apiKey"] = JsonSerializer.SerializeToElement("MARKER"), ["Future"] = JsonSerializer.SerializeToElement(1) };
+        var export = Path.Combine(_dir, "export.jsonc");
+
+        store.ExportTo(export);
+
+        Assert.DoesNotContain("MARKER", File.ReadAllText(export), StringComparison.Ordinal);
+        Assert.Contains("Future", File.ReadAllText(export), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_export_cannot_replace_the_settings_file_or_its_copies()
+    {
+        // A newer version's file: an export would write it without the values this version doesn't know.
+        const string Newer = """{ "ConfigVersion": 99, "Shortcuts": { "MainShortcutBehavior": "Telepathy" } }""";
+        File.WriteAllText(FilePath, Newer);
+        var store = Store();
+        store.Load();
+
+        var names = new List<string>
+        {
+            ConfigFormat.FileName, ConfigFormat.FileName + ".bak", ConfigFormat.FileName + ".tmp", "CopyFixPaste.settings.v5.bak.jsonc",
+            "CopyFixPaste.settings.damaged-20261208-101500.jsonc", Path.Combine("sub", "..", ConfigFormat.FileName),
+        };
+        if (OperatingSystem.IsWindows()) names.Add(ConfigFormat.FileName.ToUpperInvariant());
+        Assert.All(names, name => Assert.Throws<ExportRefusedException>(() => store.ExportTo(Path.Combine(_dir, name))));
+
+        Assert.Equal(Newer, File.ReadAllText(FilePath));
+        Assert.Equal([FilePath], Directory.GetFiles(_dir));
+
+        // The same name in another folder is fine.
+        var elsewhere = Path.Combine(Directory.CreateDirectory(Path.Combine(_dir, "usb")).FullName, ConfigFormat.FileName);
+        store.ExportTo(elsewhere);
+        Assert.True(File.Exists(elsewhere));
+    }
+
+    [Fact]
+    public void An_export_replaces_an_older_one_only_when_it_is_complete()
+    {
+        var store = Store();
+        store.CreateNew();
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "exports")).FullName;
+        var export = Path.Combine(folder, "export.jsonc");
+        File.WriteAllText(export, "older");
+
+        store.ExportTo(export);
+        Assert.Contains("ConfigVersion", File.ReadAllText(export), StringComparison.Ordinal);
+        Assert.Equal([export], Directory.GetFiles(folder));
+
+        var blocked = Directory.CreateDirectory(Path.Combine(folder, "blocked.jsonc")).FullName; // can't be replaced by a file
+        Assert.ThrowsAny<Exception>(() => store.ExportTo(blocked));
+        Assert.Equal([export], Directory.GetFiles(folder)); // and the temporary file is gone
+    }
+
+    [Theory]
+    [InlineData("{", "4")]
+    [InlineData(null, "4")]
+    [InlineData("{", "99")]
+    public void Settings_restored_from_the_backup_wait_for_a_save(string? file, string version)
+    {
+        var backup = "{ \"ConfigVersion\": " + version + ", \"Capture\": { \"CharacterLimit\": 9876 } }";
+        File.WriteAllText(ConfigStore.BackupPath(FilePath), backup);
+        if (file is not null) File.WriteAllText(FilePath, file);
+        var store = Store();
+        store.Load();
+
+        Assert.Equal(9876, store.Current.Capture.CharacterLimit);
+        Assert.True(store.RestoredFromBackup);
+        Assert.True(store.WaitsForSave);
+
+        var obstacle = Directory.CreateDirectory(FilePath + ".tmp");
+        Assert.ThrowsAny<Exception>(() => store.Save(store.Current.Clone()));
+        Assert.True(store.RestoredFromBackup);
+
+        obstacle.Delete();
+        store.Save(store.Current.Clone());
+        Assert.False(store.RestoredFromBackup);
+        var reopened = Store();
+        reopened.Load();
+        Assert.Equal(9876, reopened.Current.Capture.CharacterLimit);
+        Assert.False(reopened.RestoredFromBackup);
+        // What a newer version wrote is kept as it was, not the damaged file.
+        if (version == "99") Assert.Equal(backup, File.ReadAllText(Path.Combine(_dir, "CopyFixPaste.settings.v99.bak.jsonc")));
+    }
+
+    [Fact]
     public void An_older_backup_is_not_migrated_onto_the_disk()
     {
         // A 1.1-format backup next to a damaged file: restored and migrated in memory, but nothing is written.

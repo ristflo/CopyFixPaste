@@ -41,10 +41,13 @@ internal sealed class SelectionCapturer : ISelectionCapture
         TerminalWindowClasses.Contains(fg.WindowClass, StringComparer.OrdinalIgnoreCase) ||
         noCopyKeystrokeApps.Any(app => string.Equals(StripExe(app), fg.ProcessName, StringComparison.OrdinalIgnoreCase));
 
-    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, CancellationToken ct)
+    public async Task<CaptureResult> CaptureSelectionAsync(HotkeyChord? trigger, CaptureSettings settings, Func<Task> beforeCopy,
+        CaptureResult? held, CancellationToken ct)
     {
         var fg = _env.GetForeground();
         if (fg is null || fg.Window == IntPtr.Zero) return CaptureResult.Fail(CaptureFailure.NoForegroundWindow);
+        if (held is not null && (held.SourceWindow == IntPtr.Zero || !fg.Matches(held.SourceWindow, held.SourceFocus)))
+            return CaptureResult.Fail(CaptureFailure.FocusChanged, fg.Window);
         if (fg.ProcessId == _env.SelfProcessId) return CaptureResult.Fail(CaptureFailure.OwnWindow, fg.Window);
         if (IsTerminal(fg, settings.NoKeystrokeApps)) return CaptureResult.Fail(CaptureFailure.TerminalBlocked, fg.Window);
         if (fg.IsElevated == true && !_env.SelfIsElevated) return CaptureResult.Fail(CaptureFailure.ElevatedTarget, fg.Window);
@@ -55,11 +58,20 @@ internal sealed class SelectionCapturer : ISelectionCapture
         if (trigger is { } chord && chord.VirtualKey != 0) keys.Add(chord.VirtualKey);
 
         long start = _time.GetTimestamp();
-        while (_env.AnyKeyDown(keys))
+        async Task<bool> ReleasedAsync()
         {
-            if (_time.GetElapsedTime(start) > _timings.KeyReleaseTimeout) return CaptureResult.Fail(CaptureFailure.KeysHeld, fg.Window);
-            await Task.Delay(_timings.PollInterval, _time, ct);
+            while (_env.AnyKeyDown(keys))
+            {
+                if (_time.GetElapsedTime(start) > _timings.KeyReleaseTimeout) return false;
+                await Task.Delay(_timings.PollInterval, _time, ct);
+            }
+            return true;
         }
+
+        if (!await ReleasedAsync()) return CaptureResult.Fail(CaptureFailure.KeysHeld, fg.Window, focus: fg.Focus);
+        await beforeCopy();
+        // A key may have gone down again meanwhile.
+        if (!await ReleasedAsync()) return CaptureResult.Fail(CaptureFailure.KeysHeld, fg.Window, focus: fg.Focus);
 
         ct.ThrowIfCancellationRequested();
         if (_env.GetForeground()?.Matches(fg.Window, fg.Focus) != true) return CaptureResult.Fail(CaptureFailure.FocusChanged, fg.Window);

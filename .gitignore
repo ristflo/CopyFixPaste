@@ -481,5 +481,11 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
+# Settings, statistics, logs and permissions the app writes when it runs from the source tree
+CopyFixPaste.settings*
+CopyFixPaste.stats*
+CopyFixPaste.diagnostics*
+CopyFixPaste.linux-permission*
+
 # Portable packages made by tools\make-portable.ps1
 dist/

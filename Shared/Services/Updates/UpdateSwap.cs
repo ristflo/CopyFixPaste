@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using CopyFixPaste.Services.Installation;
 
 namespace CopyFixPaste.Services.Updates;
@@ -12,13 +13,16 @@ internal static class UpdateSwap
 {
     /// <summary>
     /// Renames <paramref name="exePath"/> to .old and moves the package files from <paramref name="stagedFolder"/>
-    /// into its folder; the new exe takes the running exe's name. On failure, everything is put back and the error
-    /// is thrown. A document replaces only a file CopyFixPaste owns (see <see cref="AppFiles.OwnedDocuments"/>): a
-    /// portable exe in Downloads may sit next to another program's README.md.
+    /// into its folder; the new exe takes the running exe's name. The exe is then checked against
+    /// <paramref name="exeSha256"/>, since it may have lain unpacked for hours; the documents follow only when it is the
+    /// right one. Returns the open file: until it is disposed, no other program can change or replace the exe, so start it
+    /// before. On failure, everything is put back and the error is thrown. A document replaces only a file CopyFixPaste
+    /// owns (see <see cref="AppFiles.OwnedDocuments"/>): a portable exe in Downloads may sit next to another program's README.md.
     /// </summary>
     /// <param name="installFolder">The exe runs from the folder CopyFixPaste installed, where every package file is its own.</param>
-    /// <exception cref="UpdateException">The staged exe is missing, or the old exe could not be put back after a failure.</exception>
-    public static void Apply(string exePath, string stagedFolder, bool installFolder)
+    /// <exception cref="UpdateException">The staged exe is missing, or not the one of the verified package.</exception>
+    /// <exception cref="RollbackException">The old exe could not be put back after a failure.</exception>
+    public static IDisposable Apply(string exePath, string stagedFolder, bool installFolder, string exeSha256)
     {
         var folder = Path.GetDirectoryName(exePath)!;
         var old = OldPath(exePath);
@@ -30,25 +34,18 @@ internal static class UpdateSwap
 
         if (File.Exists(old)) File.Delete(old); // left over from an earlier update
         File.Move(exePath, old);
+        FileStream? exe = null;
         try
         {
             File.Move(newExe, exePath);
+            exe = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (Checksums.ToHex(SHA256.HashData(exe)) != exeSha256)
+                throw new UpdateException("The unpacked update was changed after it was checked.");
         }
-        catch (Exception moveError)
+        catch
         {
-            try
-            {
-                File.Move(old, exePath);
-            }
-            catch (Exception) when (TryCopyBack(old, exePath))
-            {
-            }
-            catch (Exception rollbackError)
-            {
-                throw new UpdateException(
-                    $"{AppFiles.ExeName} could not be put back. Rename {Path.GetFileName(old)} to {Path.GetFileName(exePath)}.",
-                    new AggregateException(moveError, rollbackError));
-            }
+            exe?.Dispose();
+            Undo(exePath);
             throw;
         }
 
@@ -74,29 +71,34 @@ internal static class UpdateSwap
                 Diagnostics.Log("update", $"{document} not replaced: {ex.GetType().Name}");
             }
         }
+        return exe;
     }
 
-    /// <summary>The last way back when the old exe can't be renamed back: a copy. False when that fails too.</summary>
-    private static bool TryCopyBack(string old, string exePath)
-    {
-        try
-        {
-            File.Copy(old, exePath);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>Puts the old exe back when the new one could not be started.</summary>
+    /// <summary>
+    /// Puts the old exe back: after a failure in <see cref="Apply"/>, or when the new one could not be started. When it
+    /// can't be renamed back, it is copied.
+    /// </summary>
+    /// <exception cref="RollbackException">Neither worked. The message says what to do.</exception>
     public static void Undo(string exePath)
     {
         var old = OldPath(exePath);
         if (!File.Exists(old)) return;
-        if (File.Exists(exePath)) File.Delete(exePath);
-        File.Move(old, exePath);
+        try
+        {
+            try
+            {
+                File.Move(old, exePath, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                File.Copy(old, exePath, overwrite: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new RollbackException($"The update failed and the previous version could not be put back. Quit CopyFixPaste, delete " +
+                                        $"{Path.GetFileName(exePath)} if it is there, and rename {Path.GetFileName(old)} to {Path.GetFileName(exePath)}.", ex);
+        }
     }
 
     /// <summary>

@@ -67,7 +67,7 @@ internal sealed class Win32InputEnvironment : IInputEnvironment
         return SetForegroundWindow(window);
     }
 
-    public IDisposable WatchUserInput(Action onUserInput) => new InputWatcher(onUserInput);
+    public IInputWatch WatchUserInput(Action onUserInput) => new InputWatcher(onUserInput);
 
     public IDisposable? InterceptKeys(Func<int, bool, bool> onKey, Action onClick) => KeyInterceptor.Start(onKey, onClick);
 

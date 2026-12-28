@@ -74,7 +74,7 @@ internal static class AppDialogs
         {
             Caption = Caption,
             Heading = "CopyFixPaste is installed",
-            Text = $"It now runs from {installFolder} and starts from the Start menu.\n\n" +
+            Text = $"The installed copy in {installFolder} starts next. Later, start it from the Start menu.\n\n" +
                    $"The copy in {oldFolder} is no longer needed. Delete it? Only CopyFixPaste's own files are deleted.",
             Icon = Forms.TaskDialogIcon.ShieldSuccessGreenBar,
             Buttons = { delete, keep },

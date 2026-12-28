@@ -27,13 +27,13 @@ CopyFixPaste checks GitHub for a new version two minutes after it starts and the
 
 When there is a new version, a small window offers **Download and install**, **Skip this version** and **Remind me later**. After the daily check it appears in the corner of the screen once no rewrite runs, and it doesn't take the keyboard focus, so it can't catch what you are typing in another app; click it to use the keyboard there. **Remind me later**, or closing the window, asks again at the next daily check. A skipped version is not offered again, but a newer one is, and **Check for updates** still shows a skipped one. Until it is installed, the App page shows the new version with **Install now**, **Release notes** and **Skip this version**.
 
-With **Install updates automatically** (off by default) a new version is installed without asking, as soon as no rewrite runs and Settings is closed.
+With **Install updates automatically** (off by default) a new version is installed without asking, as soon as no rewrite runs and Settings is closed. Turning it off also stops an update that is still waiting for that; the App page then offers it as usual. Exit never installs a waiting update.
 
-An update downloads the release's portable zip into the `updates` folder next to the settings, checks it against the release's `.sha256` file and that the exe in it is CopyFixPaste in the release's version, and only then swaps the exe: the running one is renamed to `CopyFixPaste.exe.old`, the new one moves in and starts, and it deletes the old exe and the download. Without the checksum file, or if anything doesn't match, nothing is installed and the App page points to the release page, where you can download it by hand: quit CopyFixPaste and replace the exe.
+An update downloads the release's portable zip into the `updates` folder next to the settings, checks it against the release's `.sha256` file and that the exe in it is CopyFixPaste in the release's version, and only then swaps the exe: the running one is renamed to `CopyFixPaste.exe.old`, the new one moves in, is compared once more with the one in the package and starts, and it deletes the old exe and the download. Without the checksum file, or if anything doesn't match, nothing is installed and the App page points to the release page, where you can download it by hand: quit CopyFixPaste and replace the exe.
 
 ### Uninstall
 
-An installed copy is removed in Windows Settings > Apps > Installed apps, or with **Uninstall…** in Settings > App. A copy that runs from its own folder has **Delete this copy…** there instead. Both ask first, and then whether to delete your settings, statistics and logs too; that answer also removes the API keys from Windows Credential Manager. Only CopyFixPaste's own files are deleted, each by its name: the exe, its README, license files and, if you chose so, the settings, statistics, logs and downloaded updates. A folder is removed only when nothing else is left in it and it is CopyFixPaste's own (the install folder, or one named CopyFixPaste…), so a copy in Downloads or on the Desktop leaves those folders alone. The removal runs in a small script after CopyFixPaste has exited, since a running exe can't be deleted. The Start-menu entry, the start-up entry and the installed-apps entry are removed only when they belong to that copy.
+An installed copy is removed in Windows Settings > Apps > Installed apps, or with **Uninstall…** in Settings > App. A copy that runs from its own folder has **Delete this copy…** there instead. Both ask first, and then whether to delete your settings, statistics and logs too; that answer also removes the API keys from Windows Credential Manager. Only CopyFixPaste's own files are deleted, each by its name: the exe, its README, license files and, if you chose so, the settings, statistics, logs and downloaded updates. In a folder CopyFixPaste didn't install itself into, a license file is deleted, or replaced by an update, only if its text is one that came with CopyFixPaste. A folder is removed only when nothing else is left in it and it is CopyFixPaste's own (the install folder, or one named CopyFixPaste…), so a copy in Downloads or on the Desktop leaves those folders alone. The removal runs in a small script after CopyFixPaste has exited, since a running exe can't be deleted. The Start-menu entry, the start-up entry and the installed-apps entry are removed only when they belong to that copy.
 
 ## Build
 
@@ -43,7 +43,7 @@ dotnet test CopyFixPaste.slnx -c Release --no-build
 tools\make-portable.ps1
 ```
 
-`tools\make-portable.ps1` runs the tests, publishes a single self-contained `CopyFixPaste.exe` and packs it with this README, the license and the third-party licenses into `dist\CopyFixPaste-<version>-win-x64-portable.zip`. Next to it, it writes `<zip>.sha256` (the hash and the file name, as `sha256sum` writes them). A release needs both files: the updater installs nothing without the checksum.
+`tools\make-portable.ps1` runs the tests, publishes a single self-contained `CopyFixPaste.exe` and packs it with this README, the license and the third-party licenses into `dist\CopyFixPaste-<version>-win-x64-portable.zip`. Next to it, it writes `<zip>.sha256` (the hash and the file name, as `sha256sum` writes them). A release needs both files: the updater installs nothing without the checksum. The script stops if the zip holds anything else, or a license text that isn't listed in `KnownLicenses` in `AppFiles.cs`, by which uninstall and update recognise it; add its hash there, for example after a .NET update. `tools\package-checks.tests.ps1` tests these checks on dummy files.
 
 ## Use
 
@@ -79,7 +79,7 @@ Click the tray icon to open Settings. The global shortcuts keep working while it
 | Shortcuts | The two main shortcuts, what they do (default mode, popup or wait for a second key), the default mode and an overview of every shortcut with any conflict. |
 | Providers | The default provider and each provider's key, URL, path or model. **Check connection** tests the provider selected in the list. |
 | Capture & clipboard | Keystrokes, paste-back, confirmation, the character limit, the apps that get no keystrokes, and the clipboard history settings. |
-| Statistics | Whether rewrites are counted, and the counts: rewrites, words, tokens and the average time, with a chart by day, week, month or year. Point at a column for its details. **Reset statistics…** deletes the counts. |
+| Statistics | Whether rewrites are counted, and the counts: rewrites, words, tokens and the average time, with a chart by day, week, month or year. Point at a column for its details. **Reset statistics…** deletes the counts, and says so if the file couldn't be written. |
 | App | Start with Windows, hover help, notifications, the working indicator, updates (daily check, **Check for updates**, install, release notes, skip), installation (install, uninstall, delete), and the settings file (open, export, import, reset). |
 | About | The version (also in the title bar), the author, the license and a link to the project page. |
 
@@ -96,12 +96,15 @@ Pointing at a setting shows what it does; **Show help when pointing at a setting
 Rewrite selection always copies the result to the clipboard first. It then pastes it over the selection only if all of these hold:
 
 - **Paste the result over the selection** is on in Settings (the default).
-- You have not clicked or pressed a key while waiting.
+- You have not clicked or pressed a key since the text was copied. Clicks on CopyFixPaste's own windows don't count, and neither do the keys that answer its questions before the text is sent.
+- CopyFixPaste could check for clicks and keys, which it does only between the copy and the paste.
 - The original window, and the control that had the focus, is still in front.
 - No modifier key stays held down (it waits up to one second for you to release the shortcut).
 - The clipboard still holds the result.
 
 Otherwise the yellow notification says **New text on clipboard**, and the result stays on the clipboard for you to paste; the tray icon's tooltip says why. If the clipboard changed while the provider was working, the result is not copied either; use **Copy last result**.
+
+These checks have limits: input that other programs create (macro and remapping tools) is not seen as yours, and Windows can end the check without telling CopyFixPaste when the computer is very busy. An app that changes its own text or moves the cursor by itself in the meantime isn't noticed either.
 
 The result is plain text; formatting is not kept. Undo a paste with Ctrl+Z in the app.
 
@@ -111,19 +114,19 @@ Choose the default provider in Settings, and a different one per mode if you lik
 
 | Provider | Needs | Notes |
 | --- | --- | --- |
-| Local model | A running Ollama, llama.cpp or vLLM server and its URL | Uses the model that is running and never loads or unloads one. The preferred model matters only when several are running. |
+| Local model | A running Ollama, llama.cpp or vLLM server and its URL | Uses the model that is running and never loads or unloads one. The preferred model matters only when several are running. If the server doesn't say which models are running, nothing is sent. |
 | Claude CLI | Claude Code installed and signed in | Runs a separate `claude -p` without tools, MCP servers, your `CLAUDE.md` or a saved session. It uses the CLI's own login and does not affect an open conversation. CopyFixPaste reads the CLI's JSON output, so an answer that was cut off or failed is recognised and never pasted. |
 | Antigravity CLI | The Antigravity CLI (`agy`) installed and signed in | Runs a separate `agy -p` in an empty folder with your Google sign-in. This is the way to use Gemini models without an API key: Google replaced the Gemini CLI with it in 2026. |
 | Gemini API | A Gemini API key | This is Google's public API with its own key. To use your Google sign-in instead, choose the Antigravity CLI. |
 | Claude API | An Anthropic API key | The default model is `claude-haiku-5-5`. Use `claude-sonnet-5-5` or `claude-opus-5-5` for harder prompts. |
 
-The local server URL defaults to `http://127.0.0.1:11434`, Ollama's port. llama.cpp's `llama-server` listens on 8080 by default and vLLM on 8000. A trailing `/v1` is accepted. Enter the final server address because provider requests do not follow HTTP redirects. With the thinking level Default or Off, the request asks the model not to think, because a rewrite should come back quickly; Low, Medium and High ask for that much reasoning.
+The local server URL defaults to `http://127.0.0.1:11434`, Ollama's port. llama.cpp's `llama-server` listens on 8080 by default and vLLM on 8000. A trailing `/v1` is accepted. Enter the final server address because provider requests do not follow HTTP redirects. With the thinking level Default or Off, the request asks the model not to think, because a rewrite should come back quickly; Low, Medium and High ask for that much reasoning. Some Gemini models can't turn thinking off; for them, Off asks for the lowest level they have.
 
 The Claude CLI is looked for on `PATH`, in `%USERPROFILE%\.local\bin` and in `%APPDATA%\npm`. Set its path in Settings if it is elsewhere.
 
 The Antigravity CLI is looked for on `PATH` and in `%LOCALAPPDATA%\agy\bin`, where its installer puts it. Unlike the Claude CLI, it can't be told to run without tools or with its own system prompt, so the mode's prompt and the text are sent together as the `-p` argument. This limits the text to about 30,000 characters. Actions you haven't approved in its settings are refused, and its empty working folder gives it no files to read. Its model IDs, such as `gemini-4-hydrogen-low`, are listed by `agy models`; leave the model empty for its default. A rewrite takes 10 to 20 seconds. The CLI saves every run as a conversation, which holds the text, so CopyFixPaste asks the CLI to delete it once the result is back. Cancellation, an early exit or a failed cleanup can leave one behind; `agy conversations list` shows them and `agy conversations clean` removes them.
 
-API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` and `CopyFixPaste/Gemini`, never in the settings file. Each provider reads only its own key.
+API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` and `CopyFixPaste/Gemini`, never in the settings file or an export of it. Each provider reads only its own key. The Claude API provider always uses Anthropic's own address, whatever `ANTHROPIC_BASE_URL` says.
 
 ## Limits
 
@@ -161,9 +164,10 @@ API keys are stored in Windows Credential Manager as `CopyFixPaste/Anthropic` an
 | "… needs a sign-in" | Run `claude` or `agy` once in a terminal and sign in. |
 | "No model is running" | Start a model on the local server. CopyFixPaste does not load one. |
 | A text is "too long" for an Ollama model that should fit it | CopyFixPaste uses the context Ollama loaded the model with: `context_length` in `/api/ps`, else the model's `num_ctx`, else Ollama's default of 4,096 tokens. An older Ollama started with a larger `OLLAMA_CONTEXT_LENGTH` reports neither, so the check assumes 4,096. Update Ollama, or set `num_ctx` in the model's Modelfile. |
+| "Save your settings first" when installing | The settings came from the backup, because the file was damaged or missing. Check them in Settings and save; then install. |
 | "The app copied nothing" | Select text first. If the window runs as administrator or is a terminal, copy the text and use Rewrite clipboard. |
 | The result was not pasted, or a red notification appeared | Point at the tray icon: its tooltip gives the reason. A result is on the clipboard, or under **Copy last result**. |
-| An update failed | The App page says why. Nothing was changed; download the new version from the release page, quit CopyFixPaste and replace the exe. |
+| An update failed | The App page says why. Unless it says otherwise, nothing was changed; download the new version from the release page, quit CopyFixPaste and replace the exe. |
 | CopyFixPaste doesn't start after an update | The update keeps the previous exe as `CopyFixPaste.exe.old` until the new one has started. End any `CopyFixPaste.exe` in Task Manager, rename `CopyFixPaste.exe` to something else and `CopyFixPaste.exe.old` back to `CopyFixPaste.exe`, and start it. |
 | Starting CopyFixPaste does nothing | It is already running: the second start opens its Settings. Version 1.1, if it still runs, holds the same lock; quit it from its tray menu first. |
 | Anything else | Read the log. Each rewrite writes its stages and the type of any error. |
@@ -211,7 +215,7 @@ Wayland keeps apps apart, so some protections of the Windows version are missing
 
 `OperationCoordinator` runs one rewrite: capture (with the wait for a second key, `SecondKeyListener`, next to it), confirmation and mode choice, the check that the text fits the model, provider call, the check of the result's length, clipboard commit and paste-back. It reaches the clipboard, keyboard input, the provider and the windows only through interfaces (`IClipboardGateway`, `IInputEnvironment`, `ITextProvider`, `IOperationUi`) and takes time from a `TimeProvider`, so the tests replace Windows with fakes and run without waiting. Provider tests use stub HTTP servers and a stub `claude.cmd`.
 
-The mode's prompt is sent as the system prompt and the text as the user message, wrapped in `<text>` tags, so that text which reads like a question or an instruction is rewritten and not answered.
+The mode's prompt is sent as the system prompt and the text as the user message, wrapped in `<text>` tags (`<text1>` and so on when the text or the prompt has such tags itself), so that text which reads like a question or an instruction is rewritten and not answered.
 
 The version is major.minor and set in `Directory.Build.props`, for all projects; `app.manifest` repeats it. Raise the minor number for new features and the major one for changes that break settings or habits. A release is tagged `v<version>` and carries the portable zip and its `.sha256` file; the updater compares the tag with the running version, including a build part such as 2.0.1. The zip is named with major.minor, plus the build part only when it is not 0. Attach the `.sha256` file before the zip, and check that a zip already attached to the release has the same SHA-256 as the local one (GitHub shows it as the asset's digest); if not, replace both files.
 

@@ -35,7 +35,12 @@ internal static class CleanupScript
         text.AppendLine("\"%tools%\\ping.exe\" -n 2 127.0.0.1 >NUL");
         text.AppendLine("goto wait");
         text.AppendLine(":remove");
-        foreach (var file in plan.Files) text.AppendLine(CultureInfo.InvariantCulture, $"del /f /q \"{Escape(file)}\" 2>NUL");
+        foreach (var file in plan.Files.Select(Escape))
+        {
+            // Given a folder, del deletes the files in it. Only a folder exists as "name\", and the plan names files that
+            // didn't exist when it was made, so a folder with such a name is caught here.
+            text.AppendLine(CultureInfo.InvariantCulture, $"if exist \"{file}\" if not exist \"{file}\\\" del /f /q \"{file}\" 2>NUL");
+        }
         foreach (var folder in plan.Folders) text.AppendLine(CultureInfo.InvariantCulture, $"rmdir \"{Escape(folder)}\" 2>NUL");
         // Deletes this file; "(goto)" ends the script first, so cmd doesn't try to read the next line of a deleted file.
         text.AppendLine("(goto) 2>NUL & del /f /q \"%~f0\"");
@@ -57,9 +62,10 @@ internal static class CleanupScript
     /// <summary>
     /// How cmd runs the script: no AutoRun commands (/d), no delayed expansion (/v:off), and /s with the path in a
     /// second pair of quotes, so cmd strips only the outer pair and a path with "&amp;" or "^" (a user name like
-    /// "Anna &amp; Ben") stays one quoted argument.
+    /// "Anna &amp; Ben") stays one quoted argument. cmd has its full path too: by name alone, Windows looks in the folder
+    /// of the running exe and in the current folder before System32, and a portable copy may sit next to anything.
     /// </summary>
-    internal static ProcessStartInfo StartInfo(string file) => new("cmd.exe")
+    internal static ProcessStartInfo StartInfo(string file) => new(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
     {
         Arguments = $"/d /v:off /s /c \"\"{file}\"\"",
         UseShellExecute = false,

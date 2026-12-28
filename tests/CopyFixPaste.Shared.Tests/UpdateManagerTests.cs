@@ -22,12 +22,66 @@ public sealed class UpdateSwapTests : IDisposable
         return (exe, staged);
     }
 
+    /// <summary>A swap whose staged exe is the one that was verified.</summary>
+    private static void Apply(string exe, string staged, bool installFolder)
+    {
+        var newExe = Path.Combine(staged, "CopyFixPaste.exe");
+        UpdateSwap.Apply(exe, staged, installFolder, File.Exists(newExe) ? Sha256(newExe) : "").Dispose();
+    }
+
+    private static string Sha256(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        return Checksums.ToHex(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+
+    [Fact]
+    public void An_exe_changed_after_its_check_is_not_swapped_in()
+    {
+        var (exe, staged) = Layout();
+        var hash = Sha256(Path.Combine(staged, "CopyFixPaste.exe"));
+        File.WriteAllText(Path.Combine(staged, "CopyFixPaste.exe"), "bad exe"); // as long as before
+
+        var error = Assert.Throws<UpdateException>(() => UpdateSwap.Apply(exe, staged, installFolder: true, hash));
+
+        Assert.Contains("changed after it was checked", error.Message);
+        Assert.Equal("old exe", File.ReadAllText(exe));
+        Assert.False(File.Exists(exe + ".old"));
+        Assert.Equal("# CopyFixPaste old", File.ReadAllText(_temp.At(@"app\README.md"))); // no document moved either
+    }
+
+    [WindowsFact("only Windows refuses to write to a file that another program has open")]
+    public void The_exe_cannot_be_changed_until_the_swap_is_released()
+    {
+        var (exe, staged) = Layout();
+        using (UpdateSwap.Apply(exe, staged, installFolder: false, Sha256(Path.Combine(staged, "CopyFixPaste.exe"))))
+        {
+            Assert.Throws<IOException>(() => File.WriteAllText(exe, "bad exe"));
+            Assert.Throws<IOException>(() => File.Delete(exe));
+        }
+        File.WriteAllText(exe, "released");
+    }
+
+    [WindowsFact("only Windows refuses to replace a file that another program has open")]
+    public void An_undo_that_fails_says_how_to_put_the_old_exe_back()
+    {
+        var (exe, staged) = Layout();
+        Apply(exe, staged, installFolder: false);
+
+        using (File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var error = Assert.Throws<RollbackException>(() => UpdateSwap.Undo(exe));
+            Assert.Contains("rename CopyFixPaste.exe.old to CopyFixPaste.exe", error.Message);
+        }
+        Assert.Equal("old exe", File.ReadAllText(exe + ".old"));
+    }
+
     [Fact]
     public void The_running_exe_becomes_old_and_the_new_files_move_in()
     {
         var (exe, staged) = Layout();
 
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
 
         Assert.Equal("new exe", File.ReadAllText(exe));
         Assert.Equal("old exe", File.ReadAllText(exe + ".old"));
@@ -42,7 +96,7 @@ public sealed class UpdateSwapTests : IDisposable
         var (_, staged) = Layout();
         var renamed = _temp.File(@"app\CFP.exe", "old renamed");
 
-        UpdateSwap.Apply(renamed, staged, installFolder: false);
+        Apply(renamed, staged, installFolder: false);
 
         Assert.Equal("new exe", File.ReadAllText(renamed));
         Assert.Equal("old renamed", File.ReadAllText(renamed + ".old"));
@@ -52,9 +106,10 @@ public sealed class UpdateSwapTests : IDisposable
     public void When_the_new_exe_cannot_move_in_the_old_one_is_put_back()
     {
         var (exe, staged) = Layout();
+        var hash = Sha256(Path.Combine(staged, "CopyFixPaste.exe"));
         using (File.Open(Path.Combine(staged, "CopyFixPaste.exe"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.ThrowsAny<IOException>(() => UpdateSwap.Apply(exe, staged, installFolder: false));
+            Assert.ThrowsAny<IOException>(() => UpdateSwap.Apply(exe, staged, installFolder: false, hash));
         }
 
         Assert.Equal("old exe", File.ReadAllText(exe));
@@ -67,7 +122,7 @@ public sealed class UpdateSwapTests : IDisposable
         var (exe, staged) = Layout();
         var readme = _temp.File(@"app\README.md", "# Some other program");
 
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
 
         Assert.Equal("# Some other program", File.ReadAllText(readme));
         Assert.Equal("new exe", File.ReadAllText(exe));
@@ -82,11 +137,55 @@ public sealed class UpdateSwapTests : IDisposable
         var license = _temp.File(@"app\licenses\Apache-2.0.txt", "their license");
         _temp.File(@"data\updates\CopyFixPaste-2.1\THIRD-PARTY-NOTICES.txt", "CopyFixPaste includes new");
 
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
 
         Assert.Equal("Other program's notices", File.ReadAllText(notices));
         Assert.Equal("their license", File.ReadAllText(license));
         Assert.Equal("new exe", File.ReadAllText(exe));
+    }
+
+    [Fact]
+    public void A_foreign_license_survives_two_updates()
+    {
+        // The first update brings CopyFixPaste's notices, which say nothing about the files already there.
+        var (exe, _) = Layout();
+        var foreign = _temp.File(@"app\LICENSE.txt", "MIT License\n\nCopyright (c) someone else");
+        var foreignToo = _temp.File(@"app\licenses\dotnet-LICENSE.txt", "another app's copy");
+        for (int update = 1; update <= 2; update++)
+        {
+            var staged = _temp.At($@"data\updates\CopyFixPaste-3.{update}");
+            _temp.File($@"data\updates\CopyFixPaste-3.{update}\CopyFixPaste.exe", $"exe {update}");
+            _temp.File($@"data\updates\CopyFixPaste-3.{update}\THIRD-PARTY-NOTICES.txt", $"CopyFixPaste includes {update}");
+            foreach (var name in new[] { "LICENSE.txt", @"licenses\dotnet-LICENSE.txt", @"licenses\Apache-2.0.txt" })
+                _temp.File($@"data\updates\CopyFixPaste-3.{update}\{name}", TestSetup.License);
+
+            Apply(exe, staged, installFolder: false);
+
+            Assert.Equal($"exe {update}", File.ReadAllText(exe));
+            Assert.Equal($"CopyFixPaste includes {update}", File.ReadAllText(_temp.At(@"app\THIRD-PARTY-NOTICES.txt")));
+            Assert.Equal("MIT License\n\nCopyright (c) someone else", File.ReadAllText(foreign));
+            Assert.Equal("another app's copy", File.ReadAllText(foreignToo));
+        }
+
+        var owned = AppFiles.OwnedDocuments(_temp.At("app"), installFolder: false);
+        Assert.DoesNotContain(foreign, owned);
+        Assert.DoesNotContain(foreignToo, owned);
+        Assert.Contains(_temp.At(@"app\licenses\Apache-2.0.txt"), owned);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void The_projects_own_license_is_recognised_with_any_line_ends(string lineEnd)
+    {
+        var text = File.ReadAllText(Path.Combine(TestPaths.SourceFolder(), "LICENSE")).ReplaceLineEndings(lineEnd);
+        var license = _temp.File(@"app\LICENSE.txt", text);
+
+        Assert.Equal([license], AppFiles.OwnedDocuments(_temp.At("app"), installFolder: false));
+
+        // The same text under the name of another license is not ours.
+        File.Move(license, _temp.File(@"app\licenses\dotnet-LICENSE.txt"));
+        Assert.Empty(AppFiles.OwnedDocuments(_temp.At("app"), installFolder: false));
     }
 
     [Fact]
@@ -95,7 +194,7 @@ public sealed class UpdateSwapTests : IDisposable
         var (exe, staged) = Layout();
         var readme = _temp.File(@"app\README.md", "edited by hand");
 
-        UpdateSwap.Apply(exe, staged, installFolder: true);
+        Apply(exe, staged, installFolder: true);
 
         Assert.Equal("# CopyFixPaste new", File.ReadAllText(readme));
     }
@@ -104,7 +203,7 @@ public sealed class UpdateSwapTests : IDisposable
     public void Undo_puts_the_old_exe_back_after_a_failed_start()
     {
         var (exe, staged) = Layout();
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
 
         UpdateSwap.Undo(exe);
 
@@ -118,7 +217,7 @@ public sealed class UpdateSwapTests : IDisposable
         var (exe, _) = Layout();
         var empty = Directory.CreateDirectory(Path.Combine(_temp.Path, "empty")).FullName;
 
-        Assert.Throws<UpdateException>(() => UpdateSwap.Apply(exe, empty, installFolder: false));
+        Assert.Throws<UpdateException>(() => Apply(exe, empty, installFolder: false));
         Assert.Equal("old exe", File.ReadAllText(exe));
     }
 
@@ -126,7 +225,7 @@ public sealed class UpdateSwapTests : IDisposable
     public void Clean_up_deletes_the_old_exe_and_the_downloads_by_name_and_keeps_anything_else()
     {
         var (exe, staged) = Layout();
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
         var data = Path.Combine(_temp.Path, "data");
         _temp.File(@"data\updates\CopyFixPaste-2.1-win-x64-portable.zip", "zip");
         _temp.File(@"data\updates\CopyFixPaste-2.1-win-x64-portable.zip.sha256", "hash");
@@ -147,7 +246,7 @@ public sealed class UpdateSwapTests : IDisposable
     public void Clean_up_removes_a_bare_version_folder_of_an_earlier_build_only_in_an_own_folder()
     {
         var (exe, staged) = Layout();
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
         var data = Path.Combine(_temp.Path, "data");
         var earlier = _temp.File(@"data\updates\2.0.9\CopyFixPaste.exe", "staged by an earlier 2.0 build");
 
@@ -163,7 +262,7 @@ public sealed class UpdateSwapTests : IDisposable
     public void Clean_up_removes_the_empty_updates_folder()
     {
         var (exe, staged) = Layout();
-        UpdateSwap.Apply(exe, staged, installFolder: false);
+        Apply(exe, staged, installFolder: false);
         var data = Path.Combine(_temp.Path, "data");
 
         UpdateSwap.CleanUp(exe, data);
@@ -223,6 +322,23 @@ public sealed class UpdateManagerTests : IDisposable
         await manager.CheckAsync(manual: true, timeout.Token);
         Assert.Equal(UpdateStatus.Failed, manager.State.Status);
         await manager.CheckAsync(manual: true, timeout.Token);
+        Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
+    }
+
+    [Theory]
+    [InlineData("""{"tag_name":"\uD800"}""")]
+    [InlineData("""{"tag_name":"v99.0","html_url":"https://github.com/x","assets":[{"name":"\uD800","browser_download_url":"https://github.com/y"}]}""")]
+    public async Task A_release_with_an_invalid_string_fails_the_check_and_the_next_one_works(string release)
+    {
+        int requests = 0;
+        using var handler = new StubHandler(_ => ++requests == 1
+            ? StubHandler.Json(HttpStatusCode.OK, release)
+            : new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var manager = new UpdateManager(new UpdateService(handler), _store, _host, _exe, "1.0", _clock);
+
+        await manager.CheckAsync(manual: true);
+        Assert.Equal(UpdateStatus.Failed, manager.State.Status);
+        await manager.CheckAsync(manual: true);
         Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
     }
 
@@ -600,6 +716,123 @@ public sealed class UpdateManagerTests : IDisposable
 
         Assert.Single(_host.Started);
         Assert.Equal(1, _host.Exits);
+    }
+
+    [Fact]
+    public async Task Turning_automatic_installs_off_while_one_waits_for_Settings_cancels_it()
+    {
+        _host.SettingsOpen = true;
+        using var manager = Manager(setup: c => c.Updates.InstallAutomatically = true);
+        await manager.CheckAsync(manual: false);
+        Assert.Equal(UpdateStatus.Waiting, manager.State.Status);
+
+        TurnOffAutomaticInstalls();
+        _host.SettingsOpen = false;
+        manager.Schedule();
+        manager.OnSettingsClosed();
+        manager.OnSettingsClosed();
+
+        Assert.Empty(_host.Started);
+        Assert.Equal("old exe", File.ReadAllText(_exe));
+        Assert.Equal(UpdateStatus.Available, manager.State.Status);
+
+        await manager.InstallAsync(); // Install now on the App tab
+        Assert.Single(_host.Started);
+        Assert.Equal(1, _host.Exits);
+    }
+
+    [Fact]
+    public async Task Turning_automatic_installs_off_while_a_rewrite_runs_cancels_it_too()
+    {
+        _host.IsBusy = true;
+        using var manager = Manager(setup: c => c.Updates.InstallAutomatically = true);
+        var waiting = WaitFor(manager, UpdateStatus.Waiting);
+        var check = manager.CheckAsync(manual: false);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+
+        TurnOffAutomaticInstalls();
+        _host.IsBusy = false;
+        await check.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Empty(_host.Started);
+        Assert.Equal(UpdateStatus.Available, manager.State.Status);
+    }
+
+    private void TurnOffAutomaticInstalls()
+    {
+        var config = _store.Current.Clone();
+        config.Updates.InstallAutomatically = false;
+        _store.Save(config);
+    }
+
+    [Fact]
+    public async Task An_install_chosen_in_the_question_needs_no_automatic_installs()
+    {
+        _host.SettingsOpen = true;
+        _host.AnswerAtOnce = UpdateChoice.Install;
+        using var manager = Manager();
+        await manager.CheckAsync(manual: true);
+        await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(UpdateStatus.Waiting, manager.State.Status);
+
+        _host.SettingsOpen = false;
+        manager.OnSettingsClosed();
+        manager.OnSettingsClosed();
+
+        Assert.Single(_host.Started); // once
+        Assert.Equal(1, _host.Exits);
+    }
+
+    [Fact]
+    public async Task Exit_with_Settings_open_installs_and_starts_nothing()
+    {
+        _host.SettingsOpen = true;
+        using var manager = Manager(setup: c => c.Updates.InstallAutomatically = true);
+        await manager.CheckAsync(manual: false);
+
+        manager.Stop(); // the app exits, which closes Settings
+        _host.SettingsOpen = false;
+        manager.Schedule();
+        manager.OnSettingsClosed();
+        await manager.InstallWaitingNow();
+        await manager.InstallAsync();
+
+        Assert.Empty(_host.Started);
+        Assert.Equal(0, _host.Exits);
+        Assert.Equal("old exe", File.ReadAllText(_exe));
+    }
+
+    [Fact]
+    public async Task Exit_during_the_download_ends_it()
+    {
+        _github.PackageContent = () => new StreamContent(new StallingStream(_github.Package[..1000]));
+        using var manager = Manager();
+        await manager.CheckAsync(manual: true);
+
+        var install = manager.InstallAsync();
+        Assert.Equal(UpdateStatus.Downloading, manager.State.Status);
+        manager.Stop();
+
+        await install.WaitAsync(TimeSpan.FromSeconds(10)); // no timeout of the download
+        Assert.Empty(_host.Started);
+    }
+
+    [Fact]
+    public async Task An_unpacked_exe_changed_while_the_update_waits_is_never_started()
+    {
+        _host.SettingsOpen = true;
+        using var manager = Manager(setup: c => c.Updates.InstallAutomatically = true);
+        await manager.CheckAsync(manual: false);
+        File.WriteAllText(Path.Combine(_store.DataFolder, "updates", "CopyFixPaste-" + Available, "CopyFixPaste.exe"), "damaged");
+
+        _host.SettingsOpen = false;
+        manager.OnSettingsClosed();
+
+        Assert.Empty(_host.Started);
+        Assert.Equal(0, _host.Exits);
+        Assert.Equal("old exe", File.ReadAllText(_exe));
+        Assert.Equal(UpdateStatus.Failed, manager.State.Status);
+        Assert.Contains("changed after it was checked. Nothing was changed", manager.State.Message);
     }
 
     [Fact]

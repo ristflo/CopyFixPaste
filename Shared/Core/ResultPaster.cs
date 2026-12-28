@@ -10,6 +10,8 @@ internal enum PasteOutcome
     /// <summary>The source window or its focused control is no longer in front.</summary>
     FocusChanged,
     KeysHeld,
+    /// <summary>Clicks and typing could not be noted, so the caret or selection may have moved.</summary>
+    NotWatched,
     /// <summary>The clipboard no longer holds the result, or the operation was superseded.</summary>
     ClipboardChanged,
     Failed,
@@ -18,11 +20,23 @@ internal enum PasteOutcome
 internal interface IPasteWatch : IDisposable
 {
     bool UserActed { get; }
+
+    /// <summary>False when clicks and typing can't be noted; then nothing may be pasted.</summary>
+    bool Watching { get; }
+
+    /// <summary>Completes once it is known whether clicks and typing are noted.</summary>
+    Task Started { get; }
+
+    /// <summary>
+    /// Until this call, keys pressed in CopyFixPaste's own windows don't count: they answer its questions before the
+    /// text is sent. Later they do, like all others.
+    /// </summary>
+    void QuestionsAnswered();
 }
 
 internal interface IResultPaster
 {
-    /// <summary>Starts noting user clicks and key presses; call right before waiting for the provider.</summary>
+    /// <summary>Starts noting user clicks and key presses. <see cref="SelectionWatch"/> decides when.</summary>
     IPasteWatch BeginWatch();
 
     /// <summary>
@@ -62,6 +76,7 @@ internal sealed class ResultPaster : IResultPaster
         Func<bool> clipboardHoldsResult, CancellationToken ct)
     {
         if (watch.UserActed) return PasteOutcome.UserActed;
+        if (!watch.Watching) return PasteOutcome.NotWatched;
         if (capture.SourceWindow == IntPtr.Zero) return PasteOutcome.FocusChanged;
 
         // After the mode popup closes, bring the source window back to the front.
@@ -93,13 +108,19 @@ internal sealed class ResultPaster : IResultPaster
 
     private sealed class Watch : IPasteWatch
     {
-        private readonly IDisposable _subscription;
+        private readonly IInputWatch _input;
         private volatile bool _userActed;
 
-        public Watch(IInputEnvironment env) => _subscription = env.WatchUserInput(() => _userActed = true);
+        public Watch(IInputEnvironment env) => _input = env.WatchUserInput(() => _userActed = true);
 
         public bool UserActed => _userActed;
 
-        public void Dispose() => _subscription.Dispose();
+        public bool Watching => _input.Started is { IsCompletedSuccessfully: true, Result: true };
+
+        public Task Started => _input.Started;
+
+        public void QuestionsAnswered() => _input.CountKeysInOwnWindows();
+
+        public void Dispose() => _input.Dispose();
     }
 }

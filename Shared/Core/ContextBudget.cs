@@ -67,8 +67,11 @@ internal static class ContextBudget
         or >= '\uFF00' and <= '\uFFEF';    // full-width and half-width forms
 
     /// <summary>The tokens the request itself takes: the system prompt with the framing, and the wrapped text.</summary>
-    public static int InputTokens(string prompt, string text) =>
-        EstimateTokens(PromptFormat.SystemPrompt(prompt)) + EstimateTokens(PromptFormat.UserMessage(text));
+    public static int InputTokens(string prompt, string text)
+    {
+        var format = PromptFormat.For(prompt, text);
+        return EstimateTokens(format.SystemPrompt) + EstimateTokens(format.UserMessage);
+    }
 
     /// <summary>Room for the answer: a rewrite is about as long as the text, so its tokens × 1.3 plus a margin.</summary>
     public static int OutputTokens(string text) => (int)((EstimateTokens(text) * 13L + 9) / 10) + 256;
@@ -80,7 +83,8 @@ internal static class ContextBudget
 
         if (limit.Characters is { } characters)
         {
-            int length = PromptFormat.SystemPrompt(request.Prompt).Length + 2 + PromptFormat.UserMessage(request.Text).Length;
+            var format = PromptFormat.For(request);
+            int length = format.SystemPrompt.Length + 2 + format.UserMessage.Length;
             if (length > characters) return new ContextCheck(false, length, characters, "characters", limit.Model);
         }
 

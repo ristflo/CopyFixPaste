@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using CopyFixPaste.Configuration;
 using CopyFixPaste.Services.Statistics;
 
@@ -42,27 +43,59 @@ internal static class AppFiles
     public static readonly string[] OldLogFiles = ["diagnostics.log", "diagnostics.1.log"];
 
     /// <summary>
-    /// The package documents in <paramref name="folder"/> that are CopyFixPaste's own. In a folder CopyFixPaste
-    /// installed, all of them; elsewhere only those whose text says so: a README.md or a THIRD-PARTY-NOTICES.txt of
-    /// another program next to the exe is left alone, and the license texts count only beside CopyFixPaste's notices.
+    /// The license texts of every package so far, by file name, as the SHA-256 of the text with line feeds only. Other
+    /// programs have files with the same names and much the same words, so only an exact match counts. A package with a
+    /// new text (another year, another .NET version) needs its hash here; tools\make-portable.ps1 checks that.
     /// </summary>
-    public static List<string> OwnedDocuments(string folder, bool installFolder)
+    internal static readonly Dictionary<string, HashSet<string>> KnownLicenses = new(StringComparer.Ordinal)
     {
-        var owned = new List<string>();
-        bool notesAreOurs = installFolder || StartsWith(Path.Combine(folder, Notices), "CopyFixPaste includes");
-        foreach (var document in PackageDocuments())
-        {
-            var path = Path.Combine(folder, document);
-            if (!File.Exists(path)) continue;
-            bool ours = installFolder || document switch
+        [License] =
+        [
+            "efa269673cabe90d275e79459d095c55f236ce5f6dcb966ef43c660f34a8c09e",
+            "4828bf72dfc36ca14a19985903985ec4d7aacff53f9d43c0beade47c8988748a",
+        ],
+        ["Apache-2.0.txt"] = ["7fc343be7ec189b803c1872267cbaf0381b12ffdb22d972b8ea7b21b262ba563"],
+        ["dotnet-LICENSE.txt"] = ["cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310"],
+        ["dotnet-THIRD-PARTY-NOTICES.txt"] =
+        [
+            "66f1d4e44973185519bb4aa8a9718eb22fc7af2cc532e3ae9cfc4c127ee7fc54", // .NET 10.0.15
+            "3f444ebe8821cd7f1ed6c574ac29fff8c5b13424da97f9b72894812b5c390d46", // .NET 10.0.16
+        ],
+    };
+
+    /// <summary>
+    /// The package documents in <paramref name="folder"/> that are CopyFixPaste's own. In a folder CopyFixPaste
+    /// installed, all of them; elsewhere only those whose own text says so, each for itself: after an update, another
+    /// program's LICENSE.txt sits beside CopyFixPaste's notices. A license text that isn't recognised is left alone, even
+    /// if it may be CopyFixPaste's.
+    /// </summary>
+    public static List<string> OwnedDocuments(string folder, bool installFolder) =>
+        PackageDocuments().Select(document => Path.Combine(folder, document))
+            .Where(path => File.Exists(path) && (installFolder || Path.GetFileName(path) switch
             {
                 Readme => StartsWith(path, "# CopyFixPaste"),
-                _ => notesAreOurs,
-            };
-            if (ours) owned.Add(path);
+                Notices => StartsWith(path, "CopyFixPaste includes"),
+                _ => IsKnownLicense(path),
+            }))
+            .ToList();
+
+    private static bool IsKnownLicense(string path)
+    {
+        const int LongestLicense = 1024 * 1024;
+        try
+        {
+            if (new FileInfo(path).Length > LongestLicense) return false;
+            return KnownLicenses.TryGetValue(Path.GetFileName(path), out var hashes) && hashes.Contains(LicenseHash(File.ReadAllBytes(path)));
         }
-        return owned;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
+
+    /// <summary>The hash <see cref="KnownLicenses"/> holds. Git may have changed the line ends, so they don't count.</summary>
+    internal static string LicenseHash(byte[] content) =>
+        Convert.ToHexString(SHA256.HashData(content.Where(b => b != (byte)'\r').ToArray())).ToLowerInvariant();
 
     /// <summary>
     /// The files of the data folder: the settings with their backups and copies, the statistics, the logs and the

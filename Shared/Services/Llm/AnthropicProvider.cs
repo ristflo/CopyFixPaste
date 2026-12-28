@@ -29,7 +29,7 @@ internal sealed class AnthropicProvider
 
     private readonly HttpClient? _httpClient;
     private readonly int _maxRetries;
-    private readonly string? _baseUrl;
+    private readonly string _baseUrl;
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<string, OffRequest> _offRequests = new(StringComparer.OrdinalIgnoreCase);
     private AnthropicClient? _client;
@@ -37,11 +37,12 @@ internal sealed class AnthropicProvider
 
     /// <param name="httpClient">Optional transport (tests).</param>
     /// <param name="maxRetries">SDK retries for 429/5xx/connection errors.</param>
+    /// <param name="baseUrl">Another server (tests); null is Anthropic's.</param>
     public AnthropicProvider(HttpClient? httpClient = null, int maxRetries = 1, string? baseUrl = null)
     {
         _httpClient = httpClient;
         _maxRetries = maxRetries;
-        _baseUrl = baseUrl;
+        _baseUrl = baseUrl ?? "https://api.anthropic.com";
     }
 
     /// <summary>
@@ -190,8 +191,9 @@ internal sealed class AnthropicProvider
         {
             if (_client is not null && _clientKey == apiKey) return _client;
 
-            // Passing ApiKey means the SDK reads no credential from the environment or profiles. The client's own
-            // timeout is the longest deadline; each rewrite applies its own.
+            // Passing ApiKey means the SDK reads no credential from the environment or profiles, and passing BaseUrl
+            // that it doesn't take ANTHROPIC_BASE_URL, which another tool may have set to its own gateway: the key and
+            // the text go to Anthropic only. The client's own timeout is the longest deadline; each rewrite applies its own.
             var client = new AnthropicClient
             {
                 ApiKey = apiKey,
@@ -199,7 +201,7 @@ internal sealed class AnthropicProvider
                 Timeout = ProviderDeadlines.LongestRewrite,
             };
             if (_httpClient is not null) client = (AnthropicClient)client.WithOptions(o => o with { HttpClient = _httpClient });
-            if (_baseUrl is not null) client = (AnthropicClient)client.WithOptions(o => o with { BaseUrl = _baseUrl });
+            client = (AnthropicClient)client.WithOptions(o => o with { BaseUrl = _baseUrl });
 
             _client = client;
             _clientKey = apiKey;

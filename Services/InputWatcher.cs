@@ -1,15 +1,18 @@
 using System.Runtime.InteropServices;
+using CopyFixPaste.Core;
 using static CopyFixPaste.Services.NativeMethods;
 
 namespace CopyFixPaste.Services;
 
 /// <summary>
 /// Low-level keyboard and mouse hooks on a dedicated thread with its own message loop, so a busy UI
-/// thread can never delay the user's input. Every key press counts; a click counts unless it lands on one of
-/// CopyFixPaste's own windows (the length question, the mode popup, Settings), which never move the caret in the
-/// source app. A click in Settings takes the focus, which the paste's own focus check catches.
+/// thread can never delay the user's input. A key press or a click counts unless it goes to one of CopyFixPaste's own
+/// windows (the mode popup, the questions, Settings), which never move the caret in the source app. Once the questions
+/// before a rewrite are answered, keys pressed there count too: someone typing in Settings shouldn't lose the focus to
+/// a paste. Installed only while a selection is rewritten, from just before the copy to the paste.
 /// </summary>
-internal sealed class InputWatcher : IDisposable
+/// <remarks>Windows drops a hook without notice if its thread doesn't answer in time, so the hooks do next to nothing.</remarks>
+internal sealed class InputWatcher : IInputWatch
 {
     private readonly Action _onUserInput;
     private readonly LowLevelHookProc _keyboardProc;
@@ -17,7 +20,9 @@ internal sealed class InputWatcher : IDisposable
     private const int Starting = 0, Running = 1, Disposed = 2;
     private const uint WM_APP_UNHOOK = 0x8000; // WM_APP
 
+    private readonly TaskCompletionSource<bool> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Thread _thread;
+    private volatile bool _countOwnWindows;
     private uint _threadId;
     private int _state = Starting;
     private bool _signalled;            // hook thread only
@@ -38,13 +43,17 @@ internal sealed class InputWatcher : IDisposable
         _thread.Start();
     }
 
+    public Task<bool> Started => _started.Task;
+
+    public void CountKeysInOwnWindows() => _countOwnWindows = true;
+
     private void Run()
     {
         var module = GetModuleHandle(null);
         _keyboard = SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardProc, module, 0);
         _mouse = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, module, 0);
-        if (_keyboard == IntPtr.Zero || _mouse == IntPtr.Zero)
-            Diagnostics.Log("paste", $"Input hook failed ({Marshal.GetLastWin32Error()}); pasting without input check.");
+        bool installed = _keyboard != IntPtr.Zero && _mouse != IntPtr.Zero;
+        if (!installed) Diagnostics.Log("paste", $"Input hook failed ({Marshal.GetLastWin32Error()}); the result will not be pasted.");
 
         try
         {
@@ -53,6 +62,7 @@ internal sealed class InputWatcher : IDisposable
             // Windows might have reused). If Dispose came first, it posted nothing and we just leave.
             _threadId = GetCurrentThreadId();
             if (Interlocked.CompareExchange(ref _state, Running, Starting) != Starting) return;
+            _started.TrySetResult(installed);
 
             while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
             {
@@ -62,6 +72,9 @@ internal sealed class InputWatcher : IDisposable
         finally
         {
             Unhook();
+            _started.TrySetResult(false);
+            // The message loop ended by itself: nothing is noted any more, so the result must not be pasted.
+            if (Volatile.Read(ref _state) != Disposed && !_signalled) _onUserInput();
         }
     }
 
@@ -75,7 +88,8 @@ internal sealed class InputWatcher : IDisposable
     private IntPtr KeyboardHook(int code, IntPtr wParam, IntPtr lParam)
     {
         if (code >= 0 && !_signalled && wParam is (WM_KEYDOWN or WM_SYSKEYDOWN) &&
-            ((uint)Marshal.ReadInt32(lParam, KeyboardFlagsOffset) & LLKHF_INJECTED) == 0)
+            ((uint)Marshal.ReadInt32(lParam, KeyboardFlagsOffset) & LLKHF_INJECTED) == 0 &&
+            (_countOwnWindows || CountsAsUserInput(ProcessOf(GetForegroundWindow()), SelfProcessId)))
         {
             Signal();
         }
@@ -98,11 +112,13 @@ internal sealed class InputWatcher : IDisposable
     private static uint ProcessAt(IntPtr lParam)
     {
         var point = new POINT { X = Marshal.ReadInt32(lParam, MousePointOffset), Y = Marshal.ReadInt32(lParam, MousePointOffset + 4) };
-        var window = WindowFromPoint(point);
-        return window != IntPtr.Zero && GetWindowThreadProcessId(window, out uint processId) != 0 ? processId : 0;
+        return ProcessOf(WindowFromPoint(point));
     }
 
-    /// <summary>A click counts unless it is on a window of this process. An unknown window (0) counts, to be safe.</summary>
+    private static uint ProcessOf(IntPtr window) =>
+        window != IntPtr.Zero && GetWindowThreadProcessId(window, out uint processId) != 0 ? processId : 0;
+
+    /// <summary>A click or key counts unless it goes to a window of this process. An unknown window (0) counts, to be safe.</summary>
     internal static bool CountsAsUserInput(uint windowProcessId, uint selfProcessId) =>
         windowProcessId == 0 || windowProcessId != selfProcessId;
 

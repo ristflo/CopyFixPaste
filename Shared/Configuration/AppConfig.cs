@@ -46,6 +46,9 @@ internal sealed class AppConfig
     [JsonIgnore]
     public string? LegacyApiKey { get; set; }
 
+    /// <summary>The root field that held the plaintext API key in a 1.1 file, in any spelling of its case.</summary>
+    public static bool IsLegacyKeyField(string name) => name.Equals("ApiKey", StringComparison.OrdinalIgnoreCase);
+
     public static AppConfig CreateDefault() => new();
 
     /// <summary>A deep copy, including the fields this version doesn't know. <see cref="LegacyApiKey"/> is not copied.</summary>

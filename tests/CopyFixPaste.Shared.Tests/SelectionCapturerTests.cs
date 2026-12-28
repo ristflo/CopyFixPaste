@@ -16,7 +16,8 @@ public class SelectionCapturerTests
     private readonly FakeTime _time = new();
 
     private Task<CaptureResult> Capture(FakeEnvironment env, FakeClipboard clipboard, CaptureSettings? settings = null) =>
-        new SelectionCapturer(env, clipboard, Fast, _time).CaptureSelectionAsync(null, settings ?? new CaptureSettings(), CancellationToken.None);
+        new SelectionCapturer(env, clipboard, Fast, _time).CaptureSelectionAsync(null, settings ?? new CaptureSettings(), () => Task.CompletedTask, null,
+            CancellationToken.None);
 
     [Fact]
     public async Task Control_that_ignores_copy_times_out_instead_of_using_old_text()

@@ -24,7 +24,7 @@ public class AntigravityCliTests
 
     private static Task<LlmResult> Rewrite(AntigravityCliProvider agy, string text = "hello world", string model = "",
         ThinkingLevel thinking = ThinkingLevel.Default) =>
-        agy.ProcessAsync("Fix the grammar.", PromptFormat.UserMessage(text), "", model, thinking, CancellationToken.None);
+        agy.ProcessAsync("Fix the grammar.", PromptFormat.For("Fix the grammar.", text).UserMessage, "", model, thinking, CancellationToken.None);
 
     [Fact]
     public async Task Rewrite_returns_the_response_field()
