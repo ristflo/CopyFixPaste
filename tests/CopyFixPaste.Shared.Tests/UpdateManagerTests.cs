@@ -406,13 +406,6 @@ public sealed class UpdateManagerTests : IDisposable
     }
 
     [Fact]
-    public void The_full_version_keeps_a_patch_part()
-    {
-        Assert.Equal(AppVersions.Display(typeof(AppInfo).Assembly.GetName().Version!), AppInfo.FullVersion);
-        Assert.StartsWith(AppInfo.Version, AppInfo.FullVersion, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task A_failed_automatic_check_is_silent_and_a_manual_one_says_so()
     {
         _github.ApiStatus = HttpStatusCode.InternalServerError;
@@ -447,6 +440,19 @@ public sealed class UpdateManagerTests : IDisposable
         await manager.CheckAsync(manual: true);
         Assert.Equal(UpdateStatus.Available, manager.State.Status);
         Assert.Equal(2, _host.Asked.Count);
+    }
+
+    [Fact]
+    public async Task A_version_skipped_by_an_older_app_stays_skipped()
+    {
+        _github.Tag = "v99.0.0";
+        _store.SaveState(c => c.Updates.SkippedVersion = "99.0"); // how versions up to 2.11.3 wrote it
+        using var manager = Manager();
+
+        await manager.CheckAsync(manual: false);
+
+        Assert.Equal(UpdateStatus.UpToDate, manager.State.Status);
+        Assert.Empty(_host.Asked);
     }
 
     [Fact]
@@ -549,11 +555,11 @@ public sealed class UpdateManagerTests : IDisposable
         await first.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(1, _host.Withdrawn);
-        Assert.Equal(["99.0"], _host.Asked.Select(a => a.Release.DisplayVersion).Skip(1));
+        Assert.Equal(["99.0.0"], _host.Asked.Select(a => a.Release.DisplayVersion).Skip(1));
 
         _host.Answer(UpdateChoice.Skip); // the new question still counts
         await manager.Question.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal("99.0", _store.Current.Updates.SkippedVersion);
+        Assert.Equal("99.0.0", _store.Current.Updates.SkippedVersion);
     }
 
     [Fact]

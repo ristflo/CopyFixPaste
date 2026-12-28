@@ -14,7 +14,7 @@ switch (command.Action)
         Console.WriteLine(LinuxCommand.HelpText);
         return command.Error is null ? 0 : 2;
     case LinuxAction.Version:
-        Console.WriteLine($"CopyFixPaste {AppInfo.FullVersion}");
+        Console.WriteLine($"CopyFixPaste {AppInfo.Version}");
         return 0;
 }
 if (!OperatingSystem.IsLinux())

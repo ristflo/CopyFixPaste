@@ -112,7 +112,7 @@ internal sealed class InstallationService(RegistryKey root, InstallPaths paths, 
     {
         using var key = root.CreateSubKey(UninstallKey);
         key.SetValue("DisplayName", "CopyFixPaste", RegistryValueKind.String);
-        key.SetValue("DisplayVersion", AppInfo.FullVersion, RegistryValueKind.String);
+        key.SetValue("DisplayVersion", AppInfo.Version, RegistryValueKind.String);
         key.SetValue("Publisher", Publisher, RegistryValueKind.String);
         key.SetValue("InstallLocation", Path.GetDirectoryName(installedExe)!, RegistryValueKind.String);
         key.SetValue("DisplayIcon", installedExe, RegistryValueKind.String);

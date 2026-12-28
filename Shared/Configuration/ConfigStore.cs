@@ -351,7 +351,7 @@ internal sealed class ConfigStore
     {
         var raised = config.UpgradeHistory.Where(u => u.To == formatVersion && !string.IsNullOrWhiteSpace(u.App)).MaxBy(u => u.At);
         if (raised is not null) return raised.App;
-        return Services.Updates.AppVersions.Parse(config.ModifiedWithApp) is { } saved && Services.Updates.AppVersions.IsNewer(saved, AppInfo.FullVersion)
+        return Services.Updates.AppVersions.Parse(config.ModifiedWithApp) is { } saved && Services.Updates.AppVersions.IsNewer(saved, AppInfo.Version)
             ? config.ModifiedWithApp
             : null;
     }

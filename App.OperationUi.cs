@@ -76,7 +76,7 @@ internal partial class App
         _notifyIcon.Text = text.Length <= 127 ? text : text[..126] + "…";
     }
 
-    private static string TrayText => $"CopyFixPaste {AppInfo.Version}";
+    internal static string TrayText => $"CopyFixPaste {AppInfo.Version}";
 
     public void LastResultChanged(bool available)
     {

@@ -16,7 +16,7 @@ internal partial class App
         var cannotInstall = InstallationService.IsDevBuild(exeFolder) ? "A development build doesn't update itself."
             : !ConfigLocator.IsWritable(exeFolder) ? "CopyFixPaste can't write to its folder, so it can't update itself."
             : null;
-        _updates = new UpdateManager(new UpdateService(), _store!, this, _exePath, AppInfo.FullVersion, cannotInstall: cannotInstall,
+        _updates = new UpdateManager(new UpdateService(), _store!, this, _exePath, AppInfo.Version, cannotInstall: cannotInstall,
             installFolder: _installation.IsInstalled(_exePath));
         _updates.Schedule();
     }
@@ -33,7 +33,7 @@ internal partial class App
         {
             Diagnostics.Error("update", ex);
         }
-        Diagnostics.Log("update", $"now running {AppInfo.FullVersion}");
+        Diagnostics.Log("update", $"now running {AppInfo.Version}");
     }
 
     public bool IsBusy => _coordinator?.IsBusy == true;
@@ -59,7 +59,7 @@ internal partial class App
         if (_quitting || ct.IsCancellationRequested) return UpdateChoice.Later;
 
         // A manual check comes from Settings: the question opens in front of it. An automatic one goes to the corner.
-        var prompt = new UpdatePromptWindow(release, AppInfo.FullVersion, cannotInstall, manual ? _settingsWindow : null,
+        var prompt = new UpdatePromptWindow(release, AppInfo.Version, cannotInstall, manual ? _settingsWindow : null,
             remindsLater: _store!.Current.Updates.CheckAutomatically);
         using var closeWhenCancelled = ct.Register(() => prompt.Dispatcher.BeginInvoke(prompt.Close));
         _updatePrompt = prompt;

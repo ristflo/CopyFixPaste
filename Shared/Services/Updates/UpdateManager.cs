@@ -246,7 +246,7 @@ internal sealed class UpdateManager : IDisposable
         }
 
         Diagnostics.Log("update", $"version {release.DisplayVersion} is available");
-        if (!manual && _store.Current.Updates.SkippedVersion == release.DisplayVersion)
+        if (!manual && AppVersions.Parse(_store.Current.Updates.SkippedVersion) == release.Version) // "2.1" from an older version is 2.1.0
         {
             Set(new UpdateState(UpdateStatus.UpToDate, Message: $"Version {release.DisplayVersion} is skipped."));
             return;

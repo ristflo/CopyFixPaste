@@ -99,7 +99,7 @@ public sealed class InstallationServiceTests : IDisposable
 
         Assert.Equal(installed, File.ReadAllText(_paths.ShortcutPath));
         Assert.Equal("CopyFixPaste", Value("DisplayName"));
-        Assert.Equal(AppInfo.FullVersion, Value("DisplayVersion"));
+        Assert.Equal(AppInfo.Version, Value("DisplayVersion"));
         Assert.Equal("ristflo", Value("Publisher"));
         Assert.Equal(_paths.InstallFolder, Value("InstallLocation"));
         Assert.Equal(installed, Value("DisplayIcon"));
@@ -387,7 +387,7 @@ public sealed class InstallationServiceTests : IDisposable
         using (var key = _registry.Root.CreateSubKey(InstallationService.UninstallKey)) key.SetValue("DisplayVersion", "1.0");
 
         _service.RefreshRegistration(installed);
-        Assert.Equal(AppInfo.FullVersion, Value("DisplayVersion"));
+        Assert.Equal(AppInfo.Version, Value("DisplayVersion"));
 
         // A portable copy never writes the entry.
         _registry.Root.DeleteSubKeyTree(InstallationService.UninstallKey);

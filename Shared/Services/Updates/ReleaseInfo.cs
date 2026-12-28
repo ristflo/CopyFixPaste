@@ -12,22 +12,38 @@ internal sealed record ReleaseAsset(string Name, Uri Url, long Size, string? Dig
 /// <param name="Checksum">Its .sha256 sibling, if the release has one. Without it nothing is installed.</param>
 internal sealed record ReleaseInfo(Version Version, string Tag, Uri Page, string Notes, ReleaseAsset? Package, ReleaseAsset? Checksum)
 {
-    /// <summary>"2.1", as the app writes its own version.</summary>
+    /// <summary>"2.1.0", as the app writes its own version.</summary>
     public string DisplayVersion => AppVersions.Display(Version);
 
-    public static string PackageName(Version version) => $"CopyFixPaste-{AppVersions.Display(version)}-win-x64-portable.zip";
+    /// <summary>
+    /// The name of the zip a release carries. The version in it has no patch part when that is 0 ("2.1", "2.1.3"):
+    /// versions up to 2.11.3 look for exactly this name and would find no package under another one.
+    /// tools\make-portable.ps1 names the zip the same way.
+    /// </summary>
+    public static string PackageName(Version version) =>
+        PackageName(AppVersions.Normalize(version) is { Build: 0 } v ? v.ToString(2) : AppVersions.Display(version));
+
+    /// <summary>The names to look for: the one above, and the one with all three parts, for releases to come.</summary>
+    public static IEnumerable<string> PackageNames(Version version) =>
+        new[] { PackageName(version), PackageName(AppVersions.Display(version)) }.Distinct();
+
+    private static string PackageName(string version) => $"CopyFixPaste-{version}-win-x64-portable.zip";
 }
 
-/// <summary>Reads the version tags ("v2.1") and compares them with the app's own version ("2.0").</summary>
+/// <summary>Reads the version tags ("v2.1.0") and compares them with the app's own version ("2.0.0").</summary>
 internal static class AppVersions
 {
-    /// <summary>"v2.1", "2.1" or "2.1.3" to a version with missing parts as 0. Null for anything else.</summary>
+    /// <summary>
+    /// "v2.1.3", or "2.1" as releases before 2.11.3 may have it, to a version with missing parts as 0. Null for
+    /// anything else, also for a fourth part.
+    /// </summary>
     public static Version? Parse(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var trimmed = text.Trim();
         if (trimmed.StartsWith('v') || trimmed.StartsWith('V')) trimmed = trimmed[1..];
         if (!trimmed.All(c => char.IsAsciiDigit(c) || c == '.')) return null;
+        if (trimmed.Count(c => c == '.') > 2) return null;
         if (!trimmed.Contains('.', StringComparison.Ordinal)) trimmed += ".0";
         return Version.TryParse(trimmed, out var version) ? Normalize(version) : null;
     }
@@ -36,13 +52,8 @@ internal static class AppVersions
     public static Version Normalize(Version version) =>
         new(version.Major, version.Minor, Math.Max(version.Build, 0), Math.Max(version.Revision, 0));
 
-    /// <summary>Major.minor, with the build and revision only when they are not 0: "2.1", "2.1.3".</summary>
-    public static string Display(Version version)
-    {
-        var v = Normalize(version);
-        if (v.Revision > 0) return v.ToString(4);
-        return v.Build > 0 ? v.ToString(3) : v.ToString(2);
-    }
+    /// <summary>Major.minor.patch: "2.1.0", "2.1.3".</summary>
+    public static string Display(Version version) => Normalize(version).ToString(3);
 
     public static bool IsNewer(Version candidate, string current) =>
         Parse(current) is not { } installed || Normalize(candidate) > installed;
@@ -77,9 +88,9 @@ internal static class ReleaseParser
             }
         }
 
-        var packageName = ReleaseInfo.PackageName(version);
-        var package = assets.FirstOrDefault(a => string.Equals(a.Name, packageName, StringComparison.OrdinalIgnoreCase));
-        var checksum = assets.FirstOrDefault(a => string.Equals(a.Name, packageName + ".sha256", StringComparison.OrdinalIgnoreCase));
+        ReleaseAsset? Named(string name) => assets.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
+        var package = ReleaseInfo.PackageNames(version).Select(Named).FirstOrDefault(a => a is not null);
+        var checksum = package is null ? null : Named(package.Name + ".sha256");
         return new ReleaseInfo(version, tag, page, Text(root, "body"), package, checksum);
     }
 

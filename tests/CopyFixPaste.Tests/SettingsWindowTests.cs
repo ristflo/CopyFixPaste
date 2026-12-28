@@ -197,8 +197,8 @@ public class SettingsWindowTests
         Assert.Equal(ShortcutSettings.DefaultRewriteSelection, w.txtSelectionHotkey.Text);
         Assert.NotNull(w.Icon);
         Assert.False(w.chkStartWithWindows.IsChecked);
-        Assert.Equal($"CopyFixPaste {AppInfo.FullVersion} settings", w.Title);
-        Assert.Equal($"Version {AppInfo.FullVersion}", w.txtAboutVersion.Text);
+        Assert.Equal($"CopyFixPaste {AppInfo.Version} settings", w.Title);
+        Assert.Equal($"Version {AppInfo.Version}", w.txtAboutVersion.Text);
         Assert.Equal("Rewrites selected text with an LLM from a global shortcut.", w.txtAboutDescription.Text);
         Assert.Equal("Copyright © 2026 ristflo", w.txtAboutCopyright.Text);
         Assert.Equal(new Uri("https://github.com/ristflo/CopyFixPaste"), w.lnkRepository.NavigateUri);

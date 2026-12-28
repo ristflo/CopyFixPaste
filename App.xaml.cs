@@ -206,14 +206,14 @@ internal partial class App : System.Windows.Application, IOperationUi, IUpdateHo
         if (_notifyIcon is null || (!changedSettings && failures.Count == 0 && conflicts.Count == 0 && updatedFrom is null)) return;
 
         var lines = new List<string>();
-        if (updatedFrom is not null) lines.Add($"Updated from {updatedFrom} to {AppInfo.FullVersion}.");
+        if (updatedFrom is not null) lines.Add($"Updated from {updatedFrom} to {AppInfo.Version}.");
         if (changedSettings) lines.Add("Settings were updated to the new format; changed fields are highlighted in Settings for 3 days.");
         lines.AddRange(failures.Select(f => f.Message));
         lines.AddRange(conflicts);
         if (failures.Count > 0 || conflicts.Count > 0) lines.Add("Change it in Settings.");
         var title = failures.Count > 0 ? "CopyFixPaste: shortcut not available"
             : conflicts.Count > 0 ? "CopyFixPaste: probable shortcut conflict"
-            : updatedFrom is not null ? $"CopyFixPaste {AppInfo.FullVersion}" : "CopyFixPaste";
+            : updatedFrom is not null ? $"CopyFixPaste {AppInfo.Version}" : "CopyFixPaste";
         var icon = failures.Count > 0 || conflicts.Count > 0 ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info;
         _notifyIcon.ShowBalloonTip(8000, title, BalloonText(lines), icon);
     }

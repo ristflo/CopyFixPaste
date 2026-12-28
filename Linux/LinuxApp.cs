@@ -44,7 +44,7 @@ internal sealed class LinuxApp(AppThread thread, Bus bus, ConfigLocation locatio
         bool isNew = location.Origin == ConfigOrigin.FirstStart;
         var report = isNew ? store.CreateNew() : store.Load();
         var config = store.Current;
-        Print($"CopyFixPaste {AppInfo.FullVersion}");
+        Print($"CopyFixPaste {AppInfo.Version}");
         Print($"Settings: {location.FilePath}{(isNew ? " (new, with the defaults)" : "")}");
         Print($"Default mode: {config.DefaultMode.Name}, {config.Resolve(config.DefaultMode).Label}");
         foreach (var message in new[] { report.Problem, report.NewerVersionWarning }.OfType<string>()) Print(message);

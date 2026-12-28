@@ -76,8 +76,8 @@ internal partial class SettingsWindow : Window
 
         FillChoices();
         LoadDraft();
-        Title = $"CopyFixPaste {AppInfo.FullVersion} settings";
-        txtAboutVersion.Text = $"Version {AppInfo.FullVersion}";
+        Title = $"CopyFixPaste {AppInfo.Version} settings";
+        txtAboutVersion.Text = $"Version {AppInfo.Version}";
         txtAboutDescription.Text = AppInfo.Description;
         txtAboutCopyright.Text = AppInfo.Copyright;
         lnkRepository.NavigateUri = new Uri(AppInfo.RepositoryUrl);

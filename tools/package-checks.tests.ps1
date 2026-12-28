@@ -30,6 +30,14 @@ function Assert-Throws([string]$name, [string]$expected, [scriptblock]$action) {
 }
 
 try {
+    foreach ($case in @('2.11.3', '2.11.3'), @('2.12.0', '2.12'), @('3.0.0', '3.0'), @('2.10.10', '2.10.10')) {
+        $name = Get-PackageVersion $case[0]
+        if ($name -cne $case[1]) { throw "The package version of $($case[0]) is $name, not $($case[1])." }
+    }
+    foreach ($version in '2.12', '2', '2.12.0.0', '2.12.0-beta', 'v2.12.0', '2.012.0', '') {
+        Assert-Throws "the version '$version'" 'is not major.minor.patch' { Get-PackageVersion $version }
+    }
+
     Assert-PackageEntries (New-Zip (New-Stage))
     Write-Host 'ok  a complete package'
 
@@ -45,6 +53,24 @@ try {
     $archive = [IO.Compression.ZipFile]::Open($zip, 'Update')
     try { $archive.CreateEntry('README.md') | Out-Null } finally { $archive.Dispose() }
     Assert-Throws 'a duplicate' 'more than once: README.md' { Assert-PackageEntries $zip }
+
+    $stage = New-Stage
+    Get-ChildItem $stage -Recurse -File | ForEach-Object { $_.LastWriteTime = '2020-01-02 03:04:06' }
+    $zip = New-Zip $stage
+    Set-UtcEntryTimes $zip
+    Assert-PackageEntries $zip
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $off = [math]::Abs(($entry.LastWriteTime.DateTime - [DateTime]::UtcNow).TotalMinutes)
+            if ($off -gt 2) { throw "$($entry.FullName) has the time $($entry.LastWriteTime.DateTime), not the current UTC time." }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($text -cne "dummy $($entry.FullName.Replace('\', '/'))`r`n") { throw "$($entry.FullName) was changed." }
+        }
+    }
+    finally { $archive.Dispose() }
+    Write-Host 'ok  UTC times, contents unchanged'
 
     if ($IsWindows) {
         $stage = New-Stage

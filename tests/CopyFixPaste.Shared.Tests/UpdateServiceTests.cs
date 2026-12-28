@@ -38,7 +38,7 @@ public sealed class UpdateServiceTests : IDisposable
         var release = ReleaseParser.Parse(Release)!;
 
         Assert.Equal(new Version(2, 1, 0, 0), release.Version);
-        Assert.Equal("2.1", release.DisplayVersion);
+        Assert.Equal("2.1.0", release.DisplayVersion);
         Assert.Equal("https://github.com/ristflo/CopyFixPaste/releases/tag/v2.1", release.Page.AbsoluteUri);
         Assert.Equal("Notes", release.Notes);
         Assert.Equal("CopyFixPaste-2.1-win-x64-portable.zip", release.Package!.Name);
@@ -59,6 +59,27 @@ public sealed class UpdateServiceTests : IDisposable
     public void A_release_without_a_checksum_file_has_none() =>
         Assert.Null(ReleaseParser.Parse(Release.Replace(".zip.sha256\"", ".zip.md5\"", StringComparison.Ordinal))!.Checksum);
 
+    [Theory]
+    [InlineData("v2.12.0", "CopyFixPaste-2.12-win-x64-portable.zip")]
+    [InlineData("v2.12.0", "CopyFixPaste-2.12.0-win-x64-portable.zip")]
+    [InlineData("v2.12.1", "CopyFixPaste-2.12.1-win-x64-portable.zip")]
+    public void The_package_is_found_with_and_without_a_patch_number_of_0(string tag, string name)
+    {
+        var release = ReleaseParser.Parse(Release.Replace("\"v2.1\"", $"\"{tag}\"", StringComparison.Ordinal)
+            .Replace("\"CopyFixPaste-2.1-win-x64-portable.zip", "\"" + name, StringComparison.Ordinal))!;
+
+        Assert.Equal(name, release.Package!.Name);
+        Assert.Equal(name + ".sha256", release.Checksum!.Name);
+    }
+
+    /// <summary>Versions up to 2.11.3 look for exactly these names. Another one would end their updates.</summary>
+    [Theory]
+    [InlineData("2.12.0", "CopyFixPaste-2.12-win-x64-portable.zip")]
+    [InlineData("3.0.0", "CopyFixPaste-3.0-win-x64-portable.zip")]
+    [InlineData("2.11.4", "CopyFixPaste-2.11.4-win-x64-portable.zip")]
+    public void The_package_has_the_name_installed_copies_look_for(string version, string name) =>
+        Assert.Equal(name, ReleaseInfo.PackageName(Version.Parse(version)));
+
     [Fact]
     public void Not_JSON_throws() => Assert.ThrowsAny<JsonException>(() => ReleaseParser.Parse("<html>"));
 
@@ -74,6 +95,7 @@ public sealed class UpdateServiceTests : IDisposable
     [InlineData("latest")]
     [InlineData("v2.1-beta")]
     [InlineData("2.x")]
+    [InlineData("v2.1.3.4")]
     public void Odd_tags_are_no_version(string tag) => Assert.Null(AppVersions.Parse(tag));
 
     [Theory]
@@ -86,9 +108,9 @@ public sealed class UpdateServiceTests : IDisposable
         Assert.Equal(newer, AppVersions.IsNewer(AppVersions.Parse(candidate)!, current));
 
     [Theory]
-    [InlineData("2.1.0.0", "2.1")]
+    [InlineData("2.1.0.0", "2.1.0")]
     [InlineData("2.1.3.0", "2.1.3")]
-    [InlineData("2.0", "2.0")]
+    [InlineData("2.0", "2.0.0")]
     public void Versions_display_as_the_app_writes_them(string version, string display) =>
         Assert.Equal(display, AppVersions.Display(Version.Parse(version)));
 

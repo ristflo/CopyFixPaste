@@ -15,11 +15,7 @@ $rid = 'win-x64'
 [xml]$props = Get-Content (Join-Path $root 'Directory.Build.props')
 $version = ($props.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
 if (-not $version) { throw 'No <Version> in Directory.Build.props.' }
-# The zip is named like the updater expects it (AppVersions.Display): major.minor, plus the build and revision parts
-# only when they are not 0, so <Version>2.1.0</Version> gives CopyFixPaste-2.1-... and 2.1.3 gives CopyFixPaste-2.1.3-...
-$parsed = $null
-if (-not [System.Version]::TryParse($version, [ref]$parsed)) { throw "<Version>$version</Version> is not a version like 2.1 or 2.1.3." }
-$version = if ($parsed.Revision -gt 0) { $parsed.ToString(4) } elseif ($parsed.Build -gt 0) { $parsed.ToString(3) } else { $parsed.ToString(2) }
+$version = Get-PackageVersion $version
 
 if (-not $SkipTests) {
     dotnet test (Join-Path $root 'CopyFixPaste.slnx') -c Release
@@ -82,7 +78,10 @@ Assert-KnownLicenses $stage (Join-Path $root 'Shared\Services\Installation\AppFi
 Remove-Leftover $zip
 Remove-Leftover $checksum
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
-try { Assert-PackageEntries $zip }
+try {
+    Set-UtcEntryTimes $zip
+    Assert-PackageEntries $zip
+}
 catch {
     Remove-Item -LiteralPath $zip -Force # a package that failed its check must not lie around
     throw
